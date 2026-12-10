@@ -117,7 +117,8 @@ def hits_from_retrieve(data: dict, top_k: int = 5) -> list[dict]:
     hits, seen = [], set()
     for r in data.get("results") or []:
         path = _resolve(r)
-        if path in seen or not _in_corpus(path):
+        # 부칙(99-부록)은 시행일·경과규정이라 근거로 쓸 일이 없고 길어서(1만 자) 뺀다.
+        if path in seen or not _in_corpus(path) or path.name.endswith("__99-부록.md"):
             continue
         seen.add(path)
         hits.append(_hit_from_path(path, r.get("score")))
