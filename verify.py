@@ -23,6 +23,12 @@ _NAME = re.compile(r"^.{0,40}(법률|시행령|계약서|법)$")
 _PAIR_WINDOW = 80  # 인용문 바로 앞 이 글자 수 안에 적힌 조를 그 인용문의 출처로 본다
 
 
+def _same_clause(seg: str) -> bool:
+    """조 번호와 인용문 사이(seg)에서 문장·다른 인용·괄호가 끝나지 않았으면 같은 구절로 본다."""
+    seg = seg.replace("）", ")").replace("（", "(")
+    return not re.search(r"[」”\".\n]", seg) and seg.count(")") <= seg.count("(")
+
+
 def _squash(s: str) -> str:
     return re.sub(r"\s+", "", s)  # 유니코드 공백·줄바꿈 모두 제거
 
@@ -90,7 +96,8 @@ def check_citations(text: str, hits: list[dict]) -> list[dict]:
         seen_quote.add(key)
         found = next((h for h in hits if _in_order(frags, _squash(h["title"] + h["text"]))), None)
         # 인용문 바로 앞에 적힌 조가 있으면 그 조의 원문이어야 한다(다른 조 문장을 붙인 인용을 잡는다).
-        near = [(a, c) for pos, a, c in arts if m.start() - _PAIR_WINDOW <= pos < m.start()]
+        near = [(a, c) for pos, a, c in arts
+                if m.start() - _PAIR_WINDOW <= pos < m.start() and _same_clause(text[pos:m.start()])]
         cand = [h for h in hits if any(_match(h, a, c) for a, c in near)]
         if found and cand and not any(_in_order(frags, _squash(h["title"] + h["text"])) for h in cand):
             out.append({"kind": "quote", "value": quote, "ok": False,
@@ -105,10 +112,14 @@ def _match(h: dict, art: str, cue) -> bool:
     return h["article"] == art and (cue is None or cue[0] in h["doc"])
 
 
-def _add_months(d: date, n: int) -> date:
-    y, m = divmod(d.month - 1 + n, 12)
-    y, m = d.year + y, m + 1
-    return date(y, m, min(d.day, calendar.monthrange(y, m)[1]))  # 말일 보정: 12-31 + 2개월 = 2월 말일
+def _earliest(first: date) -> date:
+    """첫 통지 다음 날(기산일)부터 2개월이 끝난 다음 날. 민법 제160조: 2개월 뒤 기산일 대응일의 전날에 만료하고,
+    대응일이 없으면 그달 말일에 만료한다. 그래서 해지 가능일 = 대응일, 없으면 그달 말일 다음 날."""
+    s = first + timedelta(days=1)
+    y, m = divmod(s.month + 1, 12)
+    y, m = s.year + y, m + 1
+    last = calendar.monthrange(y, m)[1]
+    return date(y, m, s.day) if s.day <= last else date(y, m, last) + timedelta(days=1)
 
 
 def check_termination(notice_count: int, first_notice_date: date | None, today: date) -> dict:
@@ -134,7 +145,7 @@ def check_termination(notice_count: int, first_notice_date: date | None, today: 
         else:
             if first_notice_date > today:
                 issues.append(f"첫 통지일이 오늘보다 뒤임: {first_notice_date.isoformat()} (오늘 {today.isoformat()})")
-            earliest = _add_months(first_notice_date, 2) + timedelta(days=1)
+            earliest = _earliest(first_notice_date)
             if today < earliest:
                 issues.append(f"유예기간 미경과: {earliest.isoformat()}부터 해지 가능")
     ok = not issues
@@ -268,4 +279,18 @@ if __name__ == "__main__":
     mis = rows("계약서 제32조 제1항은 「서면으로 2회 이상 통지하여야 한다」")  # 법 제14조 문장을 계약서 제32조로 소개
     assert mis[1] == ("quote", "서면으로 2회 이상 통지하여야 한다", False, f"앞에 적은 조와 다른 원문 — 실제 {L14}"), mis
     assert rows("가맹사업법 제14조 제1항 및 계약서 제42조 제1항은 「서면으로 2회 이상 통지하여야 한다」")[2][2] is True  # 둘 중 하나면 ok
+    # 재검수 N1: 괄호·마침표·앞 인용 뒤에 적힌 조는 다음 인용문의 출처로 짝짓지 않는다
+    n1 = ("계약서 제41조 제2항은 「전체 가맹계약기간이 10년을 초과하지 아니하는 범위 내에서만 행사할 수 있다.」고 정하고 "
+          "있습니다(가맹사업법 제13조 제2항도 같은 취지입니다). 다만 같은 항은 이어서 「다만 10년의 경과한 이후에도 "
+          "가맹점사업자에게 계약위반 등의 특별한 사유가 없는 경우에는」")
+    assert [r[2] for r in rows(n1) if r[0] == "quote"] == [True, True], rows(n1)
+    n1b = ("「가맹점사업자가 2회 이상 정기납입경비의 지급을 연체하는 경우」 (외식업 표준가맹계약서 제32조 제1항 제2호)\n\n"
+           "「제1항의 규정에 의한 절차를 거치지 아니한 가맹계약의 해지는 그 효력이 없다.」 (가맹사업법 제14조 제2항)")
+    assert all(r[2] for r in rows(n1b)), rows(n1b)
+    assert rows("계약서 제42조(계약의 해지)는 「서면으로 2회 이상 통지하여야 한다」")[1][2] is False  # 조 제목 괄호 뒤도 짝 검사
+    # 재검수 N2: 월말 첫 통지(초일 불산입, 대응일 없으면 말일 다음 날)
+    for first, want in [((2027, 2, 28), (2027, 5, 1)), ((2026, 6, 30), (2026, 9, 1)), ((2026, 11, 30), (2027, 2, 1)),
+                        ((2026, 10, 10), (2026, 12, 11)), ((2026, 12, 31), (2027, 3, 1)), ((2026, 4, 30), (2026, 7, 1)),
+                        ((2026, 11, 5), (2027, 1, 6)), ((2026, 12, 30), (2027, 3, 1))]:
+        assert T(1, date(*first), date(2028, 1, 1))["earliest_date"] == date(*want), (first, want)
     print("자체 점검 통과")
