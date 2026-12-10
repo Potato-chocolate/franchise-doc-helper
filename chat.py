@@ -128,7 +128,7 @@ def analyze(transcript: str, today: date) -> dict:
         raise RuntimeError("대화 내용이 비어 있습니다.")
     truncated = len(transcript) > MAX_CHARS
     transcript = transcript[-MAX_CHARS:]
-    for _ in range(2):  # 짧은 받아쓰기에서 배열만 돌려준 적이 있어(12-10) 객체가 아니면 한 번 더 묻는다
+    for _ in range(2):
         raw = _call(model=letter.MODEL, temperature=0, response_format={"type": "json_object"},
                     extra_body={"enable_thinking": False},
                     messages=[{"role": "system", "content": PROMPT}, {"role": "user", "content": f"[대화]\n{transcript}"}])
@@ -136,6 +136,8 @@ def analyze(transcript: str, today: date) -> dict:
             j = json.loads(raw)
         except ValueError:
             j = None
+        if isinstance(j, list) and len(j) == 1:
+            j = j[0]  # Qwen이 분석 객체 하나를 배열로 감싸 반환하는 경우도 읽는다.
         if isinstance(j, dict) and "summary" in j:
             break
     else:
@@ -187,7 +189,7 @@ if __name__ == "__main__":
     r = _check_quotes([{"issue": "인용 점검", "quote": q} for q in quotes], t)
     assert [x["found"] for x in r] == [True, False, True, False, False], r
     latest = "[12-01] 점주: 등기 공문을 오늘 받았습니다."
-    with patch("__main__._call", return_value='{"summary": null}') as call:
+    with patch("__main__._call", return_value='[{"summary": null}]') as call:
         result = analyze("이전 내용\n" + "가" * MAX_CHARS + "\n" + latest, date(2026, 12, 10))
     assert result["truncated"] and result["summary"] == "" and len(result["transcript"]) == MAX_CHARS
     assert result["transcript"].endswith(latest) and "이전 내용" not in call.call_args.kwargs["messages"][-1]["content"]
