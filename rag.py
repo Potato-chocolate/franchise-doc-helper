@@ -94,6 +94,15 @@ def _hit_from_path(path: Path, score) -> dict:
     }
 
 
+def _in_corpus(path: Path) -> bool:
+    """검색·에이전트 출력의 경로는 색인 폴더 안 .md 파일일 때만 읽는다."""
+    try:
+        p = path.resolve()
+    except OSError:
+        return False
+    return p.suffix == ".md" and p.is_relative_to(CORPUS.resolve()) and p.is_file()
+
+
 def _resolve(result: dict) -> Path:
     vp = (result.get("metadata") or {}).get("virtualPath")
     if vp:
@@ -106,7 +115,7 @@ def hits_from_retrieve(data: dict, top_k: int = 5) -> list[dict]:
     hits, seen = [], set()
     for r in data.get("results") or []:
         path = _resolve(r)
-        if path in seen or not path.exists():
+        if path in seen or not _in_corpus(path):
             continue
         seen.add(path)
         hits.append(_hit_from_path(path, r.get("score")))
@@ -142,7 +151,10 @@ def _run(args: list[str], timeout: int) -> subprocess.CompletedProcess:
 
 
 def search(query: str, scope: str, top_k: int = 5) -> list[dict]:
-    """Lite 검색 top_k건(조 단위)을 hit dict 목록으로 돌려준다. 실패하면 RuntimeError."""
+    """Lite 검색 top_k건(조 단위)을 hit dict 목록으로 돌려준다. 실패하면 RuntimeError.
+
+    ponytail: 요청마다 CLI를 띄운다(건당 약 28초). 상주 MCP는 첫 호출 130초·이후 21~26초로 이득이 작아 뺐다.
+    """
     q = _clean_query(query)
     if not q:
         raise RuntimeError("검색할 내용이 비어 있습니다.")
@@ -231,7 +243,7 @@ def agent_review(query: str, scope: str, on_progress) -> dict:
     results, seen = [], set()
     for r in best.get("results") or []:
         path = Path(r.get("source", ""))
-        if path.exists() and path not in seen:
+        if path not in seen and _in_corpus(path):
             seen.add(path)
             results.append(_hit_from_path(path, None))
     return {"answer": answer, "results": results, "elapsed": elapsed, "command": command, "progress": steps}
@@ -247,6 +259,7 @@ if __name__ == "__main__":
     assert article_hit(LAW_DOC, "제14조")["title"].startswith("제14조")
     assert article_hit(LAW_DOC, "제6조의2") is not None
     assert article_hit(LAW_DOC, "제999조") is None
+    assert not _in_corpus(Path(__file__)) and not _in_corpus(CORPUS / ".." / ".." / "autorag.cmd")
     assert _parse_agent_stdout('{"type":"progress","text":"a"}\n{\n "answer": "x",\n "results": []\n}\n')[1]["answer"] == "x"
     print("fixture 점검 통과:", [h["article"] for h in hits])
     if len(sys.argv) > 1:
