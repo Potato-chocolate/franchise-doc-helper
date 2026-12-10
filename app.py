@@ -164,8 +164,10 @@ def make_draft(inp: dict):
         # 법 제14조 ① 단서의 "대통령령이 정하는 경우"(즉시 해지 사유) = 시행령 제15조
         want.append(rag.article_hit(rag.DECREE_DOC, "제15조"))
     fixed = [h for h in want if h]
+    pre_warn = []  # 초안 warnings에 넣어 다시 그린 화면에도 남긴다
     if len(fixed) < len(want):
-        st.warning("항상 넣는 근거 조항 파일 일부를 찾지 못해 근거에서 빠졌습니다(AUTORAG_TOOLS_DIR 확인).")
+        pre_warn.append("항상 넣는 근거 조항 파일 일부를 찾지 못해 근거에서 빠졌습니다(AUTORAG_TOOLS_DIR 확인).")
+        st.warning(pre_warn[0])
     if not found and not fixed:
         st.warning("검색 결과 없음 — 상황을 더 구체적으로 적어 주세요. Qwen은 호출하지 않았습니다.")
         return
@@ -183,7 +185,7 @@ def make_draft(inp: dict):
     log_qwen(doc_type, out)
     ss.draft = {**inp, "situation": situation, "inputs": dict(inp), "extra": extra, "termination": termination,
                 "hits": hits, "fixed_sources": {h["source"] for h in fixed}, "agent_sources": set(),
-                "doc_type_used": out.get("doc_type_used", doc_type), "warnings": out.get("warnings", []), "text": out["text"], "model": out["model"], "tokens": out["tokens"], "elapsed": out["elapsed"],
+                "doc_type_used": out.get("doc_type_used", doc_type), "warnings": pre_warn + out.get("warnings", []), "text": out["text"], "model": out["model"], "tokens": out["tokens"], "elapsed": out["elapsed"],
                 "checks": verify.check_citations(out["text"], hits), "with_agent": False}
     ss.agent = None
     st.rerun()
@@ -207,7 +209,10 @@ def run_agent(d: dict):
         st.error(f"에이전트 검토 실패: {msg}")
         return
     cache = res["ran_at"] < t0
-    log_rag("에이전트 루프", scope, mask(res["command"]), res["elapsed"],
+    failed = res["answer"].startswith("(에이전트가 오류로")
+    if failed:
+        cached_agent.clear()  # 오류로 끝난 실행은 캐시에 남기지 않는다
+    log_rag("에이전트 루프" + (" (오류 종료)" if failed else ""), scope, mask(res["command"]), res["elapsed"],
             [h["title"] for h in res["results"]], cache=cache)
     ss.agent = {**res, "query": query, "scope": scope, "cache": cache}
     st.rerun()

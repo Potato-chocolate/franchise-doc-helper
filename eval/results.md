@@ -1,6 +1,6 @@
 # 인용 정확도 평가: Qwen 단독 vs 검색 + Qwen
 
-- 채점 시각: 2026-12-10 15:05 (`python eval/run_eval.py`)
+- 채점 시각: 2026-12-10 15:18 (`python eval/run_eval.py`)
 - 평가 세트: `eval/evalset-v1.jsonl` 50문항 (모두 외식업 표준가맹계약서 기준). 채점한 문항: 조건 A 50개, 조건 B 50개 (검색·생성 실패 문항 제외)
 - 모델: `qwen4-max` (사고 모드 끔, temperature 0). 두 조건 같은 모델·같은 지시문
 

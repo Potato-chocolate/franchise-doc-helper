@@ -266,8 +266,10 @@ def stage_score(items: list[dict]) -> None:
         quote_check = None
         print("[score] verify.check_citations 미구현 → ③ 인용문 원문 일치율은 '미측정'으로 둔다.", flush=True)
 
-    if not all(load_cache(CACHE / f"gen_{c}.jsonl") for c in CONDITIONS):
-        raise SystemExit("[score] eval/cache/gen_*.jsonl 이 없다(캐시는 저장소에 없음). generate 단계를 먼저 돌려야 한다 — 결과 파일은 그대로 둔다.")
+    ids = {it["id"] for it in items}
+    if not all(ids <= set(load_cache(CACHE / f"gen_{c}.jsonl")) for c in CONDITIONS):
+        raise SystemExit("[score] eval/cache/gen_*.jsonl 에 전체 문항이 없다(캐시는 저장소에 없음). generate 단계를 먼저 끝까지 "
+                         "돌려야 한다 — 결과 파일은 그대로 둔다.")
     res, per_cond = {}, {}
     for cond in CONDITIONS:
         res[cond], per_cond[cond] = score_condition(items, load_cache(CACHE / f"gen_{cond}.jsonl"),

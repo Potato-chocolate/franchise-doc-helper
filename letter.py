@@ -127,8 +127,9 @@ def write(doc_type: str, situation: str, hits: list[dict], extra: dict | None = 
     warnings = [f"한자·중국어가 남은 줄 {len(left)}개 — 발송 전 고칠 것: " + " / ".join(x[:40] for x in left[:3])] if left else []
     if dropped:
         warnings.append(f"근거 길이 상한({MAX_CONTEXT_CHARS:,}자)으로 Qwen에 넘기지 못한 조항 {len(dropped)}개: " + ", ".join(dropped))
-    first = (text.splitlines() or [""])[0]
-    if used != doc_type and "시정요구" not in first:
+    first = next((ln for ln in text.splitlines() if ln.startswith("제목")), (text.splitlines() or [""])[0])
+    title = re.sub(r"\s+", "", first)
+    if used != doc_type and ("시정요구" not in title or "해지통보" in title):
         warnings.append(f"요청한 문서({used})와 초안 제목이 다릅니다 — 발송 전 확인: {first[:40]}")
     return {
         "text": text,
