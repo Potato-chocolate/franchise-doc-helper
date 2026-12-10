@@ -143,13 +143,15 @@ def apply_chat():
     ss.situation = c["summary"][:2000]
     if c["doc_type"]:
         ss.doc_type = c["doc_type"]
-    ss.notice_count, ss.first_date = c["notice_count"], c["first_date"]
-    ss.chat_applied = True
+    ss.termination_notice = c["notice_count"], c["first_date"]
+    ss.notice_count, ss.first_date = ss.termination_notice
+    ss.chat_dispatch_date = c["first_date"]
+    ss.chat_applied_risk_count = len(c["hq_risks"])
 
 
 def issue_lines(items) -> str:
     return "\n".join(f"- {esc(r['issue'])}  \n  └ “{esc(r['quote'])}” "
-                     + ("✅ 대화 원문 확인" if r["found"] else "❓ 대화 원문에서 못 찾음 — 확인 필요") for r in items)
+                     + ("✅ 대화 원문 확인" if r["found"] else "❓ 대화 원문 확인 필요 — 문장 끝까지 대조하세요") for r in items)
 
 
 def make_draft(inp: dict):
@@ -277,15 +279,23 @@ st.caption("상황을 적으면 AutoRAG Agent가 표준가맹계약서·가맹�
 
 with st.expander("대화 기록으로 상황 채우기 — 메신저 txt·캡처, 통화 녹음 (선택)", expanded=ss.chat is not None):
     st.caption("Qwen이 대화에서 사실관계와 쟁점을 정리해 아래 입력 칸을 채웁니다. 누가 잘못했는지 판정하지 않으며, "
-               "본사 쪽 책임 소지가 보이면 경고만 하고 작성은 막지 않습니다. 전화번호·이메일·주민번호는 분석 전에 가립니다"
+               "본사 쪽 책임 소지가 보이면 경고만 하고 작성은 막지 않습니다. 전화번호·이메일·주민번호·외국인등록번호는 분석 전에 가립니다 "
                "(캡처·녹음은 글로 옮기는 단계에서 원본이 Qwen에 전송됨). 통화 녹음은 상대방 동의를 확인하고 쓰세요.")
     up = st.file_uploader("대화 파일", type=["txt", "png", "jpg", "jpeg", "wav", "mp3", "m4a"], key="chat_file")
-    pasted = st.text_area("또는 대화 붙여넣기", key="chat_paste", height=90, max_chars=chat.MAX_CHARS)
-    if st.button("대화 분석", key="btn_chat", disabled=not (up or pasted.strip())):
-        run_chat(up, pasted)
+    pasted = st.text_area("또는 대화 붙여넣기", key="chat_paste", height=90)
+    if st.button("대화 분석", key="btn_chat"):
+        ss.chat = None
+        if up and pasted.strip():
+            st.error("파일 업로드와 붙여넣기 중 하나만 남겨 주세요.")
+        elif not (up or pasted.strip()):
+            st.error("대화 파일을 올리거나 대화 내용을 붙여넣어 주세요.")
+        else:
+            run_chat(up, pasted)
     cr = ss.chat
     if cr:
         st.markdown(f"**분석 결과** · {esc(cr['how'])}")
+        if cr["truncated"]:
+            st.warning(f"대화 앞부분을 잘라냈습니다. 마지막 {chat.MAX_CHARS:,}자만 분석했습니다.")
         if cr["hq_risks"]:
             st.error(f"**⚠ 본사 쪽 책임 소지 {len(cr['hq_risks'])}건 — 점주가 이 점을 들어 다툴 수 있습니다. "
                      f"문서를 보내기 전에 사실부터 확인하세요.**\n\n{issue_lines(cr['hq_risks'])}\n\n"
@@ -296,7 +306,7 @@ with st.expander("대화 기록으로 상황 채우기 — 메신저 txt·캡처
             st.info("대화에서 뚜렷한 쟁점을 찾지 못했습니다.")
         st.markdown("**채울 내용** — 상황: " + esc(cr["summary"] or "(요약 없음)"))
         st.caption(f"추천 문서: {cr['doc_type'] or '판단 못 함(현재 선택 유지)'} · 해지 예고 서면 시정요구 "
-                   f"{cr['notice_count']}회" + (f" · 첫 통지일 {cr['first_date']}" if cr["first_date"] else ""))
+                   f"{cr['notice_count']}회" + (f" · 첫 통지 발송일 {cr['first_date']}" if cr["first_date"] else ""))
         with st.expander(f"타임라인 {len(cr['timeline'])}건 · 대화 원문(개인정보 가림)"):
             st.markdown("\n".join(f"- {esc(t.get('date', ''))} — {esc(t.get('event', ''))}" for t in cr["timeline"])
                         or "(타임라인 없음)")
@@ -316,10 +326,16 @@ franchisee = c4.text_input("가맹점명", "△△점", key="franchisee")
 notice_count, first_date = 0, None
 if doc_type == "해지 통보":
     c5, c6 = st.columns(2)
+    saved_count, saved_date = ss.get("termination_notice", (0, None))
+    ss.setdefault("notice_count", saved_count)
+    ss.setdefault("first_date", saved_date)
     notice_count = c5.number_input("해지 예고를 담아 보낸 서면 시정요구 횟수", 0, 10, key="notice_count")
     first_date = c6.date_input("첫 통지일(점포 도달일)", value=None, disabled=notice_count == 0, key="first_date")
+    ss.termination_notice = notice_count, first_date
     if notice_count == 0:
         first_date = None
+    if first_date and first_date == ss.get("chat_dispatch_date"):
+        c6.warning("대화 분석에서 채운 날짜는 발송일입니다. 실제 점포 도달일을 확인해 이 칸을 고쳐 주세요.")
 inp = {"industry": industry, "doc_type": doc_type, "situation": situation, "franchisor": franchisor,
        "franchisee": franchisee, "notice_count": int(notice_count), "first_date": first_date}
 
@@ -356,9 +372,9 @@ if d:
         st.success("가맹사업법 제14조 ① 해지 절차(2개월 이상 유예, 서면 2회 이상 통지) 점검 통과 — "
                    "마지막 시정요구에 적은 시정 기한이 지났는지도 확인하세요")
 
-    if ss.get("chat_applied") and ss.chat and ss.chat["hq_risks"]:
-        st.warning(f"대화 분석에서 본사 쪽 책임 소지 {len(ss.chat['hq_risks'])}건이 나왔습니다 — 발송 전에 사실을 확인하세요. "
-                   "(위 '대화 기록으로 상황 채우기'에서 내용 확인)")
+    if ss.get("chat_applied_risk_count"):
+        st.warning(f"입력에 반영한 대화 분석에서 본사 쪽 책임 소지 {ss.chat_applied_risk_count}건이 나왔습니다 — "
+                   "발송 전에 사실을 확인하세요.")
 
     left, right = st.columns([3, 2])
     with left:
