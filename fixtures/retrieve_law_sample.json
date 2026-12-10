@@ -1,0 +1,71 @@
+{
+ "ok": true,
+ "query": "가맹점이 로열티를 3개월 연속 연체했고 독촉 공문을 1회 보냈는데 미납이라 이번 주에 계약을 해지하려 한다",
+ "stale": false,
+ "results": [
+  {
+   "number": 1,
+   "source": "%AUTORAG_TOOLS_DIR%\\corpus-full\\split\\law-franchise-act-20261002\\law-franchise-act-20261002__제014조.md",
+   "method": "minsync-hybrid",
+   "score": 1,
+   "metadata": {
+    "method": "minsync-hybrid",
+    "virtualPath": "/corpus-full/split/law-franchise-act-20261002/law-franchise-act-20261002__제014조.md",
+    "minsyncChunkId": "minsync:/corpus-full/split/law-franchise-act-20261002/law-franchise-act-20261002__제014조.md:5ae966e1f0b68e20d2bcc8ee13776b350009caa58a6cf071d038ca5dd601c2e3",
+    "minsyncPath": "files/corpus-full/split/law-franchise-act-20261002/law-franchise-act-20261002__제014조.md.md",
+    "sourceMtimeMs": 1796279103674,
+    "lineNumber": 1,
+    "lineEnd": 7,
+    "retrievalMethods": [
+     "hybrid"
+    ],
+    "sourceChunkCount": 1
+   },
+   "content": "files/corpus-full/split/law-franchise-act-20261002/law-franchise-act-20261002__제014조.md.md\n문서: 가맹사업거래의 공정화에 관한 법률 (약칭: 가맹사업법) | 제3장 가맹사업거래의 공정화\n\n## 제14조(가맹계약해지의 제한)\n\n①가맹본부는 가맹계약을 해지하려는 경우에는 가맹점사업자에게 2개월 이상의 유예기간을 두고 계약의 위반 사실을 구체적으로 밝히고 이를 시정하지 아니하면 그 계약을 해지한다는 사실을 서면으로 2회 이상 통지하여야 한다. 다만, 가맹사업의 거래를 지속하기 어려운 경우로서 대통령령이 정하는 경우에는 그러하지 아니하다. <개정 2007. 8. 3.>\n\n②제1항의 규정에 의한 절차를 거치지 아니한 가맹계약의 해지는 그 효력이 없다."
+  },
+  {
+   "number": 2,
+   "source": "%AUTORAG_TOOLS_DIR%\\corpus-full\\split\\law-franchise-act-20261002\\law-franchise-act-20261002__제013조.md",
+   "method": "minsync-hybrid",
+   "score": 0.1842884684924696,
+   "metadata": {
+    "method": "minsync-hybrid",
+    "virtualPath": "/corpus-full/split/law-franchise-act-20261002/law-franchise-act-20261002__제013조.md",
+    "minsyncChunkId": "minsync:/corpus-full/split/law-franchise-act-20261002/law-franchise-act-20261002__제013조.md:f557af04aef119aa19f127537dd0d28d4099d2c3febab1f7d33e25e7ae3a8211",
+    "minsyncPath": "files/corpus-full/split/law-franchise-act-20261002/law-franchise-act-20261002__제013조.md.md",
+    "sourceMtimeMs": 1796279103672,
+    "lineNumber": 15,
+    "lineEnd": 17,
+    "section": "제13조(가맹계약의 갱신 등)",
+    "retrievalMethods": [
+     "hybrid"
+    ],
+    "sourceChunkCount": 1
+   },
+   "content": "files/corpus-full/split/law-franchise-act-20261002/law-franchise-act-20261002__제013조.md.md > 제13조(가맹계약의 갱신 등)\n③가맹본부가 제1항에 따른 갱신 요구를 거절하는 경우에는 그 요구를 받은 날부터 15일 이내에 가맹점사업자에게 거절 사유를 적어 서면으로 통지하여야 한다.\n\n④가맹본부가 제3항의 거절 통지를 하지 아니하거나 가맹계약기간 만료 전 180일부터 90일까지 사이에 가맹점사업자에게 조건의 변경에 대한 통지나 가맹계약을 갱신하지 아니한다는 사실의 통지를 서면으로 하지 아니하는 경우에는 계약 만료 전의 가맹계약과 같은 조건으로 다시 가맹계약을 체결한 것으로 본다. 다만, 가맹점사업자가 계약이 만료되는 날부터 60일 전까지 이의를 제기하거나 가맹본부나 가맹점사업자에게 천재지변이나 그 밖에 대통령령으로 정하는 부득이한 사유가 있는 경우에는 그러하지 아니하다.\n\n"
+  },
+  {
+   "number": 3,
+   "source": "%AUTORAG_TOOLS_DIR%\\corpus-full\\split\\law-franchise-act-20261002\\law-franchise-act-20261002__99-부록.md",
+   "method": "minsync-hybrid",
+   "score": 0,
+   "metadata": {
+    "method": "minsync-hybrid",
+    "virtualPath": "/corpus-full/split/law-franchise-act-20261002/law-franchise-act-20261002__99-부록.md",
+    "minsyncChunkId": "minsync:/corpus-full/split/law-franchise-act-20261002/law-franchise-act-20261002__99-부록.md:f51533629fbf1b92c4a0e45416ed11ec9080fca1840efec380a890115854e5e7",
+    "minsyncPath": "files/corpus-full/split/law-franchise-act-20261002/law-franchise-act-20261002__99-부록.md.md",
+    "sourceMtimeMs": 1796279103755,
+    "lineNumber": 43,
+    "lineEnd": 51,
+    "section": "제4조 (가맹계약의 갱신에 관한 적용례) 제13조의 개정규정은 이 법 시행 이후 체결되거나 갱신된 가맹계약부터 적용한다.",
+    "retrievalMethods": [
+     "hybrid"
+    ],
+    "sourceChunkCount": 1
+   },
+   "content": "files/corpus-full/split/law-franchise-act-20261002/law-franchise-act-20261002__99-부록.md.md > 부칙 > 부칙 <법률 제8630호, 2007. 8. 3.>\n제4조 (가맹계약의 갱신에 관한 적용례) 제13조의 개정규정은 이 법 시행 이후 체결되거나 갱신된 가맹계약부터 적용한다.\n\n제5조 (가맹계약 해지의 제한에 관한 적용례) 제14조제1항 본문의 개정규정은 이 법 시행 후 계약의 위반 사실이 발생하여 계약을 해지하는 경우부터 적용한다.\n\n제6조 (정보공개서에 관한 특례) 가맹본부는 이 법 시행일부터 6개월까지는 제6조의2와 제7조제1항ㆍ제2항의 개정규정에도 불구하고 종전의 정보공개서를 제공할 수 있다.\n\n제7조 (가맹계약 종료 사실 통지 등에 관한 경과조치) 이 법 시행 전에 체결되거나 갱신된 가맹계약의 종료 사실 통지 등에 관하여는 종전의 규정에 따른다.\n\n제8조 (가맹금의 반환에 관한 경과조치) 이 법 시행 전에 가맹본부가 종전의 제9조제1항을 위반하여 거짓 또는 과장된 정보를 제공하거나 종전의 제8조제2항에 따른 중요한 사항을 누락한 경우 또는 정당한 사유 없이 가맹사업을 일방적으로 중단한 경우에 있어서 가맹금의 반환에 관하여는 종전의 규정에 따른다. 이 경우 이 법 시행 전에 지급된 가맹금의 반환 범위에 관하여는 종전의 제2조제6호와 제10조에 따른다.\n\n"
+  }
+ ],
+ "unsearched": [],
+ "diagnostics": []
+}
