@@ -15,6 +15,8 @@
 
 가상의 본사 "○○푸드 주식회사"와 가맹점 "△△점"으로 시연합니다. (평가 세트 E39 문항을 바탕으로 함)
 
+`samples/chat_royalty.txt`로 시작하면 본사 쪽 책임 소지와 점주 쪽 로열티 연체 정황을 확인할 수 있습니다. 분석 결과를 채우고 서면 시정요구 1회와 첫 통지일을 확인한 뒤 해지 통보를 선택해 빠른 초안을 누르면 2차 시정요구가 나옵니다. 샘플에 나온 12월 1일은 공문 발송일입니다.
+
 1. **입력**: 업종 "외식업", 문서 종류 "해지 통보". 상황 "△△점이 로열티를 3개월 연체했고 독촉 공문을 1회 보냈습니다. 이번 주에 바로 계약을 해지하고 싶습니다." 해지 예고를 담아 보낸 서면 시정요구 1회, 첫 통지일(점포 도달일) 2026-11-05.
 2. **해지 절차 점검**: "가맹사업법 제14조 해지 절차 미충족 — 지금 해지하면 무효 위험. 대신 2차 시정요구를 작성했습니다" 경고와 함께 "서면 통지 1회(2회 이상 필요)", "유예기간 미경과: 2027-01-06부터 해지 가능"이 뜹니다. 첫 통지 다음 날부터 2개월(초일 불산입)이 지나야 하기 때문입니다.
 3. **2차 시정요구 초안**: 해지 통보 대신 "2차 시정요구(해지 예고)"를 씁니다. 근거 맨 앞에 가맹사업법 제14조, 외식업 표준가맹계약서 제42조(계약의 해지), 가맹사업법 시행령 제15조(가맹계약의 해지사유)가 "항상 포함"으로 붙고, 시정 기한은 "[2027년 1월 6일 이후의 날짜 기재]"로 남깁니다.
@@ -38,10 +40,18 @@
 
 표준계약서의 빈칸 `( )`은 숫자를 지어내지 않고 "[귀사 계약서 기준 기재]"로 남깁니다.
 
+**대화 기록으로 상황 채우기**
+
+- 메신저 txt·캡처를 올리거나 대화를 붙여넣고, 통화 녹음도 올릴 수 있습니다. 요약과 추천 문서, 서면 시정요구 횟수와 첫 통지일을 입력에 반영할 수 있습니다.
+- 본사 쪽 책임 소지는 경고로 표시하고 귀책 판단은 담당자에게 맡깁니다. 경고를 확인한 뒤에도 초안을 작성할 수 있습니다. 쟁점별 인용은 코드가 대화 원문에서 찾아 확인합니다.
+- 전화번호·이메일·주민번호는 텍스트 분석 전에 가립니다. 캡처와 녹음 원본은 텍스트로 변환할 때 Qwen에 전송됩니다. 녹음을 올리기 전에 상대방 동의를 확인하세요.
+- 12월 10일 가상 샘플 실측에서 분석 1건은 txt 약 10초, 캡처 약 11초, 녹음 약 6~14초가 걸렸습니다.
+
 ## 구성도
 
 ```mermaid
 flowchart TD
+    C["대화 기록(선택)"] --> CH["chat.py"] --> U
     U["담당자 입력<br/>상황 · 업종 · 문서 종류"] --> APP["Streamlit 화면<br/>app.py"]
     APP -->|"해지 통보"| T["verify.check_termination()<br/>가맹사업법 제14조 절차 점검"]
     APP -->|"① 빠른 초안"| S["rag.search()<br/>scope별 동시 실행"]
@@ -60,6 +70,7 @@ flowchart TD
 | 파일 | 역할 |
 |---|---|
 | `app.py` | Streamlit 화면 |
+| `chat.py` | 대화 기록 텍스트 변환, 개인정보 가림, 쟁점 분석과 대화 인용 확인 |
 | `rag.py` | AutoRAG Agent 연결(Lite 검색, 에이전트 루프, 조항 파일 읽기) |
 | `letter.py` | Qwen으로 문서 초안 작성, 내용증명 틀 |
 | `verify.py` | 인용 검증, 해지 절차 점검(LLM 없음) |
@@ -69,10 +80,14 @@ flowchart TD
 
 | 모델 | 쓰는 곳 | 용도 |
 |---|---|---|
-| `qwen4-max` | `letter.py` (openai SDK, Qwen API) | 문서 초안 작성(사고 모드 끔). `eval/run_eval.py`의 평가 초안도 같은 모델 |
+| `qwen4-max` | `letter.py`, `chat.py` (openai SDK, Qwen API) | 문서 초안 작성과 대화 분석(JSON, 사고 모드 끔). `eval/run_eval.py`의 평가 초안도 같은 모델 |
+| `qwen-vl-ocr-2025-11-20` | `chat.py` | 메신저 캡처를 텍스트로 변환 |
+| `qwen3-asr-flash` | `chat.py` | 통화 녹음을 텍스트로 변환 |
 | `qwen4-max` | AutoRAG 에이전트 루프 (`config.qwen.json`의 `model.id`) | 에이전트 루프의 채팅 모델 |
 | `qwen3.8-flash` | AutoRAG 에이전트 루프 (`config.qwen.json`의 `jev`, `sllm` 백엔드) | 에이전트 루프 보조 모델(Jev) |
 | Qwen3-Embedding-0.6B + KURE-Sparse-nano (로컬) | AutoRAG 하이브리드 색인 | 색인·검색 임베딩(밀집 + 희소). 로컬에서 돌아 검색에는 API 호출이 없습니다 |
+
+12월 10일 캡처 실호출에서 `qwen3-vl-plus`가 대화 문구를 바꿔 써서 원문 확인에는 OCR 모델을 선택했습니다.
 
 ## AutoRAG Agent 사용 위치
 
@@ -120,7 +135,7 @@ flowchart TD
 
 필요한 것: Windows, Python 3.14, `streamlit`, `openai`, `python-dotenv` (`pip install streamlit openai python-dotenv`), 색인을 마친 AutoRAG Agent 자산 폴더(`autorag.cmd`, `autorag-home`, `autorag-ws-full`, `corpus-full`이 있는 곳).
 
-이 저장소만으로는 실행되지 않습니다. 사전 준비 단계에서 만든 자산 폴더가 있어야 합니다: AutoRAG Agent v2.16.1(`@autorag/librarian`, Node 24)과 런처 `autorag.cmd`, 조별 분할 데이터와 색인, 설정 파일 2개(`autorag-home\config.full.json`: 로컬 임베딩 검색, `autorag-home\config.qwen.json`: 에이전트 루프. 둘 다 저장소에 없음). 에이전트 루프는 `config.qwen.json`에 적은 Base URL과 `QWEN_API_KEY` 환경변수를 쓰고, `QWEN_BASE_URL`은 초안 작성(`letter.py`)과 평가(`eval/run_eval.py`)에 씁니다.
+이 저장소만으로는 실행되지 않습니다. 사전 준비 단계에서 만든 자산 폴더가 있어야 합니다: AutoRAG Agent v2.16.1(`@autorag/librarian`, Node 24)과 런처 `autorag.cmd`, 조별 분할 데이터와 색인, 설정 파일 2개(`autorag-home\config.full.json`: 로컬 임베딩 검색, `autorag-home\config.qwen.json`: 에이전트 루프. 둘 다 저장소에 없음). 에이전트 루프는 `config.qwen.json`에 적은 Base URL과 `QWEN_API_KEY` 환경변수를 씁니다. 초안 작성(`letter.py`), 대화 분석(`chat.py`), 평가(`eval/run_eval.py`)는 `QWEN_BASE_URL`을 사용합니다.
 
 ```powershell
 # 1) 환경변수 3개 (또는 .env.example을 .env로 복사해 채운다. 키 값은 커밋하지 않는다)
@@ -133,6 +148,7 @@ streamlit run app.py
 
 # 3) 자체 점검 (네트워크·LLM 없이. 자산 폴더의 조항 파일은 필요)
 python verify.py
+python chat.py     # 대화 개인정보 가림·인용 확인 점검
 python rag.py      # fixtures/ 로 검색 결과 변환 점검
 
 # 4) 인용 정확도 평가 (검색 결과를 eval/cache/에 캐시하고, 중단 후 다시 실행하면 이어서 한다)
@@ -190,6 +206,8 @@ python eval/run_eval.py --stage score          # eval/cache/ 캐시로 채점만
 - 계약 만료·갱신 알림(가맹사업법 제13조, 만료 전 180일~90일)
 - 내용증명 Word(.docx) 출력
 - 법 개정 알림
+- 10MB 초과 녹음은 비동기 파일 ASR로 처리하고, 녹음의 화자 분리와 캡처 OCR 오탈자 보정을 추가합니다.
+- 대화 인용은 현재 공백·일부 문장부호를 뺀 뒤 4글자 이상이고 줄 경계도 원문과 일치할 때 확인으로 표시합니다. 짧지만 근거가 되는 답변은 앞뒤 발화와 함께 확인하는 기준을 마련합니다.
 
 교차 검수에서 나왔지만 오늘은 고치지 않은 점입니다(시연 결과를 바꾸지 않는 것).
 

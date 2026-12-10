@@ -24,9 +24,13 @@ AUDIO_EXT = {".wav": "audio/wav", ".mp3": "audio/mpeg", ".m4a": "audio/mp4"}
 MAX_AUDIO_BYTES = 10 * 1024 * 1024  # ponytail: 짧은 통화(수 분)만. 긴 녹음은 파일 업로드형 비동기 ASR로 바꿀 것
 MAX_CHARS = 12000
 
-_PII = [(re.compile(r"\d{6}-?[1-4]\d{6}"), "[주민번호]"),
-        (re.compile(r"0\d{1,2}[-.\s]?\d{3,4}[-.\s]?\d{4}"), "[전화번호]"),
-        (re.compile(r"[\w.+-]+@[\w-]+\.[\w.]+"), "[이메일]")]
+_PII = [
+    (re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+"), "[이메일]"),
+    (re.compile(r"(?<!\d)\d{6}[ \t.\-–—]*[1-4]\d{6}(?!\d)"), "[주민번호]"),
+    (re.compile(r"(?<!\d)(?:\+82[ \t.-]*(?:\(0\)[ \t.-]*|0)?(?:2|[1-9]\d)"
+                r"|\(0(?:2|[1-9]\d)\)|0(?:2|[1-9]\d))[ \t.\-–—]*\d{3,4}[ \t.\-–—]*\d{4}(?!\d)"),
+     "[전화번호]"),
+]
 
 PROMPT = """너는 프랜차이즈 본사 가맹관리 담당자를 돕는다. 아래 [대화]는 본사 직원과 가맹점주가 나눈 메신저·통화 기록이다.
 누가 잘못했는지 판정하지 말고, 대화에 나온 사실만 정리하라. 대화에 없는 사실을 지어내지 마라.
@@ -89,17 +93,19 @@ def to_text(name: str, data: bytes) -> tuple[str, str]:
 
 
 def _norm(s: str) -> str:
-    return re.sub(r"[\s\"'“”‘’.,!?…~]", "", s)
+    return "\n".join(re.sub(r"[\s\"'“”‘’.,!?…~]", "", line) for line in s.splitlines())
 
 
 def _check_quotes(items, transcript: str) -> list[dict]:
-    """각 정황의 quote가 대화 원문에 실제로 있는지 확인한다(공백·문장부호 무시)."""
+    """공백·문장부호를 무시하되 줄 경계를 보존하고 4글자 이상 인용만 확인한다."""
     t = _norm(transcript)
     out = []
     for it in items if isinstance(items, list) else []:
         if isinstance(it, dict) and str(it.get("issue", "")).strip():
             q = str(it.get("quote", "")).strip()
-            out.append({"issue": str(it["issue"]).strip(), "quote": q, "found": bool(_norm(q)) and _norm(q) in t})
+            normalized = _norm(q)
+            out.append({"issue": str(it["issue"]).strip(), "quote": q,
+                        "found": len(normalized.replace("\n", "")) >= 4 and normalized in t})
     return out
 
 
@@ -120,15 +126,17 @@ def analyze(transcript: str, today: date) -> dict:
             break
     else:
         raise RuntimeError("Qwen 분석 결과를 읽지 못했습니다. 다시 시도하세요.")
-    try:
-        first = date.fromisoformat(str(j.get("first_notice_date", "")).strip())
-        first = first if first <= today else None
-    except ValueError:
-        first = None
-    try:
-        count = max(0, min(10, int(j.get("notice_count") or 0)))
-    except (TypeError, ValueError):
-        count = 0
+    count = j.get("notice_count")
+    count = max(0, min(10, count)) if type(count) is int else 0
+    first = None
+    date_text = str(j.get("first_notice_date", "")).strip()
+    if count and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", date_text):
+        try:
+            candidate = date.fromisoformat(date_text)
+            if candidate <= today:
+                first = candidate
+        except ValueError:
+            pass
     return {
         "transcript": transcript,
         "summary": str(j.get("summary", "")).strip()[:2000],
@@ -136,16 +144,20 @@ def analyze(transcript: str, today: date) -> dict:
         "hq_risks": _check_quotes(j.get("hq_risks"), transcript),
         "franchisee_issues": _check_quotes(j.get("franchisee_issues"), transcript),
         "doc_type": j.get("doc_type") if j.get("doc_type") in letter.DOC_TYPES else None,
-        "notice_count": count if first else 0,
+        "notice_count": count,
         "first_date": first,
     }
 
 
 if __name__ == "__main__":
     assert mask_pii("연락처 010-1234-5678, a.b@x.co.kr, 900101-1234567") == "연락처 [전화번호], [이메일], [주민번호]"
+    assert mask_pii("+82 10-1234-5678, (02) 123-4567, 01012345678@example.test") == "[전화번호], [전화번호], [이메일]"
     t = "[11-03] 본사: 10월분 로열티가 아직 입금되지 않았습니다.\n[12-01] 점주: 소스 공급을 끊었잖아요!"
     r = _check_quotes([{"issue": "연체", "quote": "10월분 로열티가 아직  입금되지 않았습니다"},
                        {"issue": "지어냄", "quote": "로열티를 면제해 주겠다"},
-                       {"issue": "빈 인용", "quote": ""}, "잘못된 항목"], t)
-    assert [x["found"] for x in r] == [True, False, False], r
+                       {"issue": "빈 인용", "quote": ""},
+                       {"issue": "짧은 인용", "quote": "아직"},
+                       {"issue": "줄을 합친 인용", "quote": "입금되지 않았습니다 [12-01] 점주: 소스 공급을"},
+                       "잘못된 항목"], t)
+    assert [x["found"] for x in r] == [True, False, False, False, False], r
     print("자체 점검 통과")
