@@ -19,6 +19,8 @@ import json
 import os
 import re
 import subprocess
+import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -201,10 +203,15 @@ def agent_review(query: str, scope: str, on_progress) -> dict:
     if not os.environ.get("QWEN_API_KEY"):
         raise RuntimeError("QWEN_API_KEY 환경변수가 없어 에이전트 검토를 할 수 없습니다.")
     start = time.time()
+    # stderr는 파일로 받는다(파이프를 안 읽으면 버퍼가 차서 자식이 멈춘다).
+    err_file = tempfile.TemporaryFile()
     proc = subprocess.Popen(
-        [str(LAUNCHER), *args], cwd=WORKSPACE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        [str(LAUNCHER), *args], cwd=WORKSPACE, stdout=subprocess.PIPE, stderr=err_file,
         text=True, encoding="utf-8", errors="replace",
     )
+    # 출력 없이 멈춰도 시간 초과가 걸리도록 타이머로 죽인다.
+    timer = threading.Timer(AGENT_TIMEOUT, proc.kill)
+    timer.start()
     steps, buf = [], []
     try:
         for line in proc.stdout:
@@ -221,20 +228,22 @@ def agent_review(query: str, scope: str, on_progress) -> dict:
                 elif text:
                     steps.append(text)
                 on_progress(text)
-            if time.time() - start > AGENT_TIMEOUT:
-                proc.kill()
-                raise RuntimeError(f"에이전트 검토 시간 초과({AGENT_TIMEOUT}초)")
         proc.wait(timeout=30)
     finally:
+        timer.cancel()
         if proc.poll() is None:
             proc.kill()
     elapsed = time.time() - start
+    err_file.seek(0)
+    err = err_file.read().decode("utf-8", "replace")[-500:]
+    err_file.close()
+    if elapsed >= AGENT_TIMEOUT:
+        raise RuntimeError(f"에이전트 검토 시간 초과({AGENT_TIMEOUT}초)")
     objs = [o for o in _parse_agent_stdout("".join(buf)) if o.get("type") != "progress"]
     final = next((o for o in reversed(objs) if "type" not in o and "answer" in o), None)
     prelim = next((o["response"] for o in objs if o.get("type") == "preliminary" and "response" in o), None)
     best = final or prelim
     if not best:
-        err = (proc.stderr.read() if proc.stderr else "")[-500:]
         raise RuntimeError(f"에이전트 검토 결과를 읽지 못했습니다(exit {proc.returncode}): {err}")
     answer = best.get("answer", "")
     # 최종 검증 답이 영어 한 줄로 끝나는 경우가 있어 한글이 없으면 예비 답을 쓴다.
