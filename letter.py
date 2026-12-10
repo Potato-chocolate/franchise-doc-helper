@@ -106,7 +106,9 @@ def write(doc_type: str, situation: str, hits: list[dict], extra: dict | None = 
             f"가맹점명: {extra.get('franchisee') or '△△점'}"]
     if extra.get("industry"):
         info.append(f"업종: {extra['industry']}")
-    user = (f"[상황]\n{situation}\n\n[작성 정보]\n" + "\n".join(info) + f"\n\n[근거 조항]\n{_context(hits)}"
+    ctx = _context(hits)
+    dropped = [h["title"] for h in hits if f"[{h['doc_label']}] {h['title']}\n{h['text']}" not in ctx]
+    user = (f"[상황]\n{situation}\n\n[작성 정보]\n" + "\n".join(info) + f"\n\n[근거 조항]\n{ctx}"
             + "\n\n(위 규칙대로, 첫 줄 \"제목: \"부터 한글로만 작성하라. 한자·중국어 금지.)")
 
     client = OpenAI(api_key=key, base_url=base_url, timeout=90, max_retries=1)
@@ -122,13 +124,19 @@ def write(doc_type: str, situation: str, hits: list[dict], extra: dict | None = 
     text, fix_usages = _fix_hanja(client, key, text)
     usages = [u for u in [resp.usage, *fix_usages] if u]
     left = [line.strip() for line in text.splitlines() if CJK.search(line)]
+    warnings = [f"한자·중국어가 남은 줄 {len(left)}개 — 발송 전 고칠 것: " + " / ".join(x[:40] for x in left[:3])] if left else []
+    if dropped:
+        warnings.append(f"근거 길이 상한({MAX_CONTEXT_CHARS:,}자)으로 Qwen에 넘기지 못한 조항 {len(dropped)}개: " + ", ".join(dropped))
+    first = (text.splitlines() or [""])[0]
+    if used != doc_type and "시정요구" not in first:
+        warnings.append(f"요청한 문서({used})와 초안 제목이 다릅니다 — 발송 전 확인: {first[:40]}")
     return {
         "text": text,
         "model": resp.model or MODEL,
         "tokens": {k: sum(getattr(u, f"{k}_tokens") or 0 for u in usages) for k in ("prompt", "completion", "total")},
         "elapsed": time.perf_counter() - start,
         "doc_type_used": used,
-        "warnings": [f"한자·중국어가 남은 줄 {len(left)}개 — 발송 전 고칠 것: " + " / ".join(x[:40] for x in left[:3])] if left else [],
+        "warnings": warnings,
     }
 
 

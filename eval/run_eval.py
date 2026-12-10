@@ -99,9 +99,12 @@ def ask_qwen(client: OpenAI, prompt: str) -> dict:
         model=MODEL, messages=[{"role": "user", "content": prompt}], temperature=0,
         extra_body={"enable_thinking": False},
     )
+    c = r.choices[0] if r.choices else None
+    if not c or not (c.message.content or "").strip() or c.finish_reason in ("length", "content_filter"):
+        raise RuntimeError(f"빈 응답 또는 잘린 응답(finish_reason={c and c.finish_reason})")
     u = r.usage
     return {
-        "text": r.choices[0].message.content or "",
+        "text": c.message.content,
         "tokens": {"prompt": u.prompt_tokens, "completion": u.completion_tokens, "total": u.total_tokens},
         "elapsed": round(time.time() - t, 1),
     }
@@ -131,7 +134,7 @@ def stage_generate(items: list[dict]) -> None:
                 row = {"id": i, **fut.result()}
                 print(f"[generate] {i} {cond} {row['elapsed']}초 {row['tokens']['total']}토큰", flush=True)
             except Exception as e:
-                row = {"id": i, "error": str(e)[:500]}
+                row = {"id": i, "error": str(e).replace(os.environ["QWEN_API_KEY"], "***")[:500]}
                 print(f"[generate] {i} {cond} 실패: {row['error']}", flush=True)
             append(CACHE / f"gen_{cond}.jsonl", row)
 
@@ -235,7 +238,7 @@ def write_results(n_items: int, res: dict, per_item: dict, retrieve_note: dict, 
 - 조 추출: 초안의 "제N조"(제N조의M 포함)를 뽑되 「」·“” 인용문 안에 있는 것은 세지 않는다. 법령 이름 바로 뒤의 조(예: 가맹사업법 제14조, 「…법률」 제15조, 시행령 제15조)와 거기에 항·쉼표·'및' 등으로 이어진 조(예: 가맹사업법 제14조 제1항 및 제13조)는 계약서 조가 아니므로 뺀다. 초안마다 중복 제거.
 - ① 정답 조항 인용률 = `acceptableArticles` 중 하나라도 인용한 문항 수 / 채점 문항 수.
 - ② 실재하지 않는 조항 인용 비율 = 인용한 조 중 외식업 표준계약서에 없는 조의 수 / 인용한 조의 수 (초안별 중복 제거 후 합산). 있는 조의 기준은 외식업 분할 폴더의 조 파일 목록({n_valid}개 조).
-- ③ 인용문 원문 일치율 = `verify.check_citations(초안, 외식업 계약서 전체 원문 {n_files}파일)`의 인용문(quote) 항목 중 원문과 일치한 비율 (전체 인용문 기준 합산). A·B 모두 같은 전체 원문을 기준으로 채점한다. 계약서가 아닌 법령 문장을 인용하면 불일치로 센다. 「가맹사업거래의 공정화에 관한 법률」처럼 이름만 감싼 낫표와 6자 미만 인용은 세지 않는다(`verify.py` 기준).
+- ③ 인용문 원문 일치율 = `verify.check_citations(초안, 외식업 계약서 전체 원문 {n_files}파일)`의 인용문(「」·“” 안 문장) 항목 중 원문과 일치한 비율 (전체 인용문 기준 합산). A·B 모두 같은 전체 원문을 기준으로 채점한다. 계약서가 아닌 법령 문장을 인용하면 불일치로 센다. 「가맹사업거래의 공정화에 관한 법률」처럼 이름만 감싼 낫표, 6자 미만 인용, 곧은 큰따옴표("…")는 세지 않는다(`verify.py` 기준).
 - ④ 초안당 평균 인용 조 수(중복 제거), API 응답의 usage 토큰, 호출 소요 시간의 평균.
 - 문항별 결과(인용한 조, 정답 여부, 없는 조)는 `eval/results.json`의 `per_item`에 있다.
 """
@@ -263,6 +266,8 @@ def stage_score(items: list[dict]) -> None:
         quote_check = None
         print("[score] verify.check_citations 미구현 → ③ 인용문 원문 일치율은 '미측정'으로 둔다.", flush=True)
 
+    if not all(load_cache(CACHE / f"gen_{c}.jsonl") for c in CONDITIONS):
+        raise SystemExit("[score] eval/cache/gen_*.jsonl 이 없다(캐시는 저장소에 없음). generate 단계를 먼저 돌려야 한다 — 결과 파일은 그대로 둔다.")
     res, per_cond = {}, {}
     for cond in CONDITIONS:
         res[cond], per_cond[cond] = score_condition(items, load_cache(CACHE / f"gen_{cond}.jsonl"),
@@ -294,7 +299,9 @@ def main() -> None:
         stage_retrieve(items)
     if args.stage in ("generate", "all"):
         stage_generate(items)
-    if args.stage in ("score", "all"):
+    if args.stage in ("score", "all") and args.limit:
+        print("[score] --limit 실행은 eval/results.* 를 덮어쓰지 않는다(전체 문항 채점만 기록한다).", flush=True)
+    elif args.stage in ("score", "all"):
         stage_score(items)
 
 

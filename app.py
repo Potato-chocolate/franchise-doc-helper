@@ -20,7 +20,6 @@ import verify
 
 st.set_page_config(page_title="본사 가맹관리 문서 도우미", layout="wide")
 
-ARTICLE_RE = re.compile(r"제\d+조(?:의\d+)?")
 NOTICE_TYPES = ("시정요구", "경고", "해지 통보")  # 가맹사업법도 함께 검색하는 문서 종류
 
 ss = st.session_state
@@ -66,10 +65,10 @@ def search_plan(industry: str, doc_type: str) -> list[tuple[str, int]]:
     return plan
 
 
-def cited_keys(text: str, hits: list[dict]) -> set[tuple[str, str]]:
-    """초안 본문에 조 번호가 나오는 근거 조항의 (문서, 조) 집합. 법 제14조와 계약서 제14조를 구분한다."""
-    nums = set(ARTICLE_RE.findall(text))
-    return {(h["doc"], h["article"]) for h in hits if h["article"] in nums}
+def cited_keys(checks: list[dict], hits: list[dict]) -> set[tuple[str, str]]:
+    """초안이 인용한 근거 조항의 (문서, 조) 집합. 인용 검증이 맞춘 문서·조만 센다(법 제14조 ≠ 계약서 제14조)."""
+    wheres = {c["where"] for c in checks if c["kind"] == "article" and c["ok"]}
+    return {(h["doc"], h["article"]) for h in hits if f"{h['doc_label']} {h['article']}".strip() in wheres}
 
 
 def log_rag(kind, scope, command="", elapsed=None, titles=(), cache=False, error=None):
@@ -128,6 +127,12 @@ def make_draft(inp: dict):
     termination = None
     if doc_type == "해지 통보":
         termination = verify.check_termination(inp["notice_count"], inp["first_date"], date.today())
+        if inp["first_date"] and inp["first_date"] > date.today():
+            st.error("**첫 통지일이 오늘보다 뒤입니다. 날짜를 확인하세요.**")
+            return
+        if not termination["ok"] and termination["next_round"] == 0 and inp["first_date"] is None:
+            st.error("**첫 통지일을 입력하세요** — 통지가 2회 이상이면 첫 통지일로 2개월 유예기간을 계산합니다.")
+            return
         if not termination["ok"] and termination["next_round"] == 0:
             # 서면 통지는 이미 2회 이상이라 시정요구를 더 쓸 일이 없다. 해지 통보도 아직 무효 위험.
             st.error("**가맹사업법 제14조 해지 절차 미충족 — 지금 해지하면 무효 위험. 시정요구는 이미 2회 이상이므로 "
@@ -150,17 +155,20 @@ def make_draft(inp: dict):
         log_rag("Lite 검색", s, rag.lite_command(situation, s, k), r["elapsed"],
                 [h["title"] for h in r["hits"]], cache=r["ran_at"] < t0)
         found += r["hits"]
-    if not found:
-        st.warning("검색 결과 없음 — 상황을 더 구체적으로 적어 주세요. Qwen은 호출하지 않았습니다.")
-        return
 
-    fixed = []
-    if doc_type in ("시정요구", "해지 통보"):  # 04 문서 10-4: 해지·시정이면 법 제14조·계약서 해지 조항을 항상 근거에
-        fixed = [h for h in (rag.article_hit(rag.LAW_DOC, "제14조"),
-                             rag.article_hit(rag.contract_doc(industry), rag.TERMINATION_ARTICLES[industry])) if h]
+    want = []
+    if doc_type in ("시정요구", "해지 통보"):  # 해지·시정이면 법 제14조·계약서 해지 조항을 항상 근거에
+        want = [rag.article_hit(rag.LAW_DOC, "제14조"),
+                rag.article_hit(rag.contract_doc(industry), rag.TERMINATION_ARTICLES[industry])]
     if doc_type == "해지 통보":
         # 법 제14조 ① 단서의 "대통령령이 정하는 경우"(즉시 해지 사유) = 시행령 제15조
-        fixed += [h for h in (rag.article_hit(rag.DECREE_DOC, "제15조"),) if h]
+        want.append(rag.article_hit(rag.DECREE_DOC, "제15조"))
+    fixed = [h for h in want if h]
+    if len(fixed) < len(want):
+        st.warning("항상 넣는 근거 조항 파일 일부를 찾지 못해 근거에서 빠졌습니다(AUTORAG_TOOLS_DIR 확인).")
+    if not found and not fixed:
+        st.warning("검색 결과 없음 — 상황을 더 구체적으로 적어 주세요. Qwen은 호출하지 않았습니다.")
+        return
     hits = merge(fixed, found)  # 고정 조항을 앞에: 근거 블록 길이 상한에 걸려도 빠지지 않게
     extra = {"franchisor": inp["franchisor"], "franchisee": inp["franchisee"],
              "industry": industry, "termination": termination}
@@ -189,7 +197,7 @@ def run_agent(d: dict):
     query = (f"{d['situation']} 초안이 인용한 조항: {', '.join(cited) or '없음'}. "
              f"검색 범위는 {rag.DOC_LABELS[rag.contract_doc(d['industry'])]}이다(법령 조항은 범위 밖이니 판단하지 마라). "
              "계약서 조항 인용이 맞는지 확인하고 빠진 계약서 근거 조항이 있으면 찾아라.")
-    st.caption("AutoRAG Agent 루프 실행 중 — 약 2분 걸립니다.")
+    st.caption("AutoRAG Agent 루프 실행 중 — 2~3분 걸립니다. 끝날 때까지 다른 입력·버튼을 건드리지 마세요(검토가 중단됩니다).")
     t0 = time.time()
     try:
         res = cached_agent(query, scope)
@@ -231,7 +239,7 @@ st.caption("상황을 적으면 AutoRAG Agent가 표준가맹계약서·가맹�
 c1, c2 = st.columns(2)
 industry = c1.selectbox("업종", list(rag.INDUSTRIES), index=0, key="industry")
 doc_type = c2.selectbox("문서 종류", letter.DOC_TYPES, key="doc_type")
-situation = st.text_area("상황", key="situation", height=120,
+situation = st.text_area("상황", key="situation", height=120, max_chars=2000,
                          placeholder="예: △△점이 로열티를 3개월 연체했고 독촉 공문을 1회 보냈습니다. 이번 주에 바로 계약을 해지하고 싶습니다.")
 c3, c4 = st.columns(2)
 franchisor = c3.text_input("본부명", "○○푸드 주식회사", key="franchisor")
@@ -240,7 +248,7 @@ notice_count, first_date = 0, None
 if doc_type == "해지 통보":
     c5, c6 = st.columns(2)
     notice_count = c5.number_input("해지 예고를 담아 보낸 서면 시정요구 횟수", 0, 10, 0, key="notice_count")
-    first_date = c6.date_input("첫 통지일", value=None, disabled=notice_count == 0, key="first_date")
+    first_date = c6.date_input("첫 통지일(점포 도달일)", value=None, disabled=notice_count == 0, key="first_date")
     if notice_count == 0:
         first_date = None
 inp = {"industry": industry, "doc_type": doc_type, "situation": situation, "franchisor": franchisor,
@@ -248,7 +256,7 @@ inp = {"industry": industry, "doc_type": doc_type, "situation": situation, "fran
 
 b1, b2 = st.columns(2)
 quick = b1.button("빠른 초안 (Lite 검색 + Qwen)", type="primary", width="stretch", key="btn_quick")
-agent_btn = b2.button("에이전트 검토 (AutoRAG Agent 루프, 약 2분)", disabled=ss.draft is None,
+agent_btn = b2.button("에이전트 검토 (AutoRAG Agent 루프, 2~3분)", disabled=ss.draft is None,
                       width="stretch", key="btn_agent")
 if quick:
     make_draft(inp)
@@ -268,13 +276,16 @@ if d:
         lines += [f"- {esc(i)}" for i in t["issues"]]
         if d["notice_count"] >= 2 and t["earliest_date"]:
             lines.append(f"- 해지 가능 최초일: {t['earliest_date']}")
-        elif t["earliest_date"]:
+        elif t["earliest_date"] and t["earliest_date"] > date.today():
             lines.append(f"- 이번 시정요구까지 보내 서면 통지가 2회가 되고, {t['earliest_date']} 이후 시정 기한이 지나야 해지 가능")
+        elif t["earliest_date"]:
+            lines.append("- 이번 시정요구까지 보내 서면 통지가 2회가 되고, 이 시정요구에 적은 시정 기한이 지나야 해지 가능")
         else:
             lines.append("- 해지 가능 최초일: 서면 시정요구를 보낸 뒤 계산됩니다")
         st.error("\n".join(lines))
     elif t:
-        st.success("가맹사업법 제14조 ① 해지 절차(2개월 이상 유예, 서면 2회 이상 통지) 점검 통과")
+        st.success("가맹사업법 제14조 ① 해지 절차(2개월 이상 유예, 서면 2회 이상 통지) 점검 통과 — "
+                   "마지막 시정요구에 적은 시정 기한이 지났는지도 확인하세요")
 
     left, right = st.columns([3, 2])
     with left:
@@ -325,7 +336,7 @@ if d and a:
     with st.container(border=True):
         st.markdown(a["answer"] or "(답 없음)")
     st.markdown("**에이전트가 찾은 조항 — 초안 인용과 비교**")
-    cited = cited_keys(d["text"], d["hits"])
+    cited = cited_keys(d["checks"], d["hits"])
     if not a["results"]:
         st.caption("에이전트가 돌려준 조항 없음")
     for h in a["results"]:
@@ -342,9 +353,10 @@ if d:
     st.subheader("내려받기")
     c7, c8 = st.columns(2)
     sender_addr = c7.text_input(f"발신인 주소 ({d['franchisor']})", key="sender_addr")
-    receiver_addr = c8.text_input(f"수신인 주소 ({d['franchisee']})", key="receiver_addr")
+    receiver = "전 가맹점주" if d["doc_type"] == "정책 안내문" else d["franchisee"]
+    receiver_addr = c8.text_input(f"수신인 주소 ({receiver})", key="receiver_addr")
     certified = letter.as_certified(d["text"], {"name": d["franchisor"], "address": sender_addr},
-                                    {"name": d["franchisee"], "address": receiver_addr})
+                                    {"name": receiver, "address": receiver_addr})
     c9, c10 = st.columns(2)
     c9.download_button("내용증명 형식 (.txt)", certified, file_name=f"{d['doc_type_used']}_내용증명.txt",
                        mime="text/plain", width="stretch", key="dl_certified")

@@ -11,22 +11,35 @@ _CUES = [
     ("-education-", "교육서비스업 표준가맹계약서", re.compile(r"교육서비스업[^제]{0,15}계약서")),
     ("-cvs-", "편의점 표준가맹계약서", re.compile(r"편의점[^제]{0,15}계약서")),
     ("-decree-", "가맹사업법 시행령", re.compile(r"시행령")),
-    ("-act-", "가맹사업법", re.compile(r"가맹사업법|법\s*$")),
+    ("-act-", "가맹사업법", re.compile(r"가맹사업법|공정화에\s*관한\s*법률|(?:^|[^가-힣])(?:같은\s*|동)?법\s*$")),
     ("ftc-std-", "계약서", re.compile(r"계약서|본\s*계약")),
+    # 민법·상법처럼 가맹사업법이 아닌 법. 근거에 없는 문서라 늘 불일치로 본다.
+    ("\0다른 법", "다른 법령", re.compile(r"(?<![가-힣])(?!가맹사업법)[가-힣]+법\s*$")),
 ]
 _ARTICLE = re.compile(r"제(\d+)조(의\d+)?")
-_QUOTE = re.compile(r"「([^」]*)」|“([^”]*)”|\"([^\"\n]*)\"")
+# 인용문은 「」와 “”만. 곧은 큰따옴표는 점주 질문·자리표시("[이전 통지일 기재]")에도 쓰여 인용으로 보지 않는다.
+_QUOTE = re.compile(r"「([^」]*)」|“([^”]*)”")
 # 인용 조각 구분자: 생략부호, 그리고 표준계약서 빈칸 "( )" 자리에 쓰기로 한 기재 문구
 _GAP = re.compile(r"…+|\.{3,}|\[\s*귀사\s*계약서\s*기준\s*기재\s*\]")
+_ELLIPSIS = re.compile(r"…+|\.{3,}")
 # 「가맹사업거래의 공정화에 관한 법률」처럼 이름만 감싼 낫표는 인용문이 아니다.
 _NAME = re.compile(r"^.{0,40}(법률|시행령|계약서|법)$")
 _PAIR_WINDOW = 80  # 인용문 바로 앞 이 글자 수 안에 적힌 조를 그 인용문의 출처로 본다
+# 인용문 바로 뒤 괄호 출처: 「…」(외식업 표준가맹계약서 제32조 제3항)
+_SOURCE_AFTER = re.compile(r"\s*[（(]([^()（）\n「」]{0,60})[)）]")
+# 조를 적은 문장이 인용문 바로 앞에서 끝나는 소개문: "…제42조 제1항은 다음과 같이 규정하고 있습니다.\n「…」"
+_INTRO = re.compile(r"(다음과\s*같|규정|정하|정한|명시)[^」”\n.]*[.:：]\s*$")
 
 
 def _same_clause(seg: str) -> bool:
-    """조 번호와 인용문 사이(seg)에서 문장·다른 인용·괄호가 끝나지 않았으면 같은 구절로 본다."""
+    """조 번호와 인용문 사이(seg)가 같은 구절이거나, 조를 적은 소개문이 인용문 바로 앞에서 끝나면 짝으로 본다."""
     seg = seg.replace("）", ")").replace("（", "(")
-    return not re.search(r"[」”\".\n]", seg) and seg.count(")") <= seg.count("(")
+    if seg.count(")") > seg.count("("):
+        return False
+    if not re.search(r"[」”\".\n]", seg):
+        return True
+    m = _INTRO.search(seg)
+    return bool(m) and not re.search(r"[」”\".\n]", seg[:m.start()])
 
 
 def _squash(s: str) -> str:
@@ -38,11 +51,12 @@ def _where(h: dict) -> str:
 
 
 def _cue(window: str):
-    """창 안에서 가장 오른쪽(조 번호에 가장 가까운) 단서. 없으면 None."""
+    """창 안에서 가장 오른쪽(조 번호에 가장 가까운) 단서. 없으면 None.
+    단서와 조 사이에 다른 조가 있으면 그 단서는 앞 조의 것이다("가맹사업법 제14조에 따라 제42조")."""
     best, best_end = None, -1
     for cue in _CUES:
         for m in cue[2].finditer(window):
-            if m.end() > best_end:
+            if m.end() > best_end and not _ARTICLE.search(window, m.end()):
                 best, best_end = cue, m.end()
     return best
 
@@ -90,18 +104,26 @@ def check_citations(text: str, hits: list[dict]) -> list[dict]:
     for m in _QUOTE.finditer(text):
         quote = next(g for g in m.groups() if g is not None).strip()
         frags = [f for f in (_squash(p) for p in _GAP.split(quote)) if f]
-        key = tuple(frags)
+        # 인용문의 출처로 적힌 조: 바로 앞 같은 구절·소개문, 또는 바로 뒤 괄호.
+        near = [(a, c) for pos, a, c in arts
+                if m.start() - _PAIR_WINDOW <= pos < m.start() and _same_clause(text[pos:m.start()])]
+        after = _SOURCE_AFTER.match(text, m.end())
+        if after:
+            near += [(a, c) for pos, a, c in arts if after.start(1) <= pos < after.end(1)]
+        key = (tuple(frags), tuple((a, c and c[0]) for a, c in near))
         if len("".join(frags)) < 6 or key in seen_quote or _NAME.match(quote):
             continue
         seen_quote.add(key)
         found = next((h for h in hits if _in_order(frags, _squash(h["title"] + h["text"]))), None)
-        # 인용문 바로 앞에 적힌 조가 있으면 그 조의 원문이어야 한다(다른 조 문장을 붙인 인용을 잡는다).
-        near = [(a, c) for pos, a, c in arts
-                if m.start() - _PAIR_WINDOW <= pos < m.start() and _same_clause(text[pos:m.start()])]
-        cand = [h for h in hits if any(_match(h, a, c) for a, c in near)]
-        if found and cand and not any(_in_order(frags, _squash(h["title"] + h["text"])) for h in cand):
+        if found and _ELLIPSIS.search(quote) and min(map(len, frags)) < 6:
             out.append({"kind": "quote", "value": quote, "ok": False,
-                        "where": f"앞에 적은 조와 다른 원문 — 실제 {_where(found)}"})
+                        "where": "생략부호로 짧은 낱말을 이은 인용 — 원문과 뜻이 다를 수 있음"})
+            continue
+        # 출처로 적은 조가 있으면 그 조의 원문이어야 한다(다른 조 문장을 붙인 인용, 근거에 없는 조를 댄 인용을 잡는다).
+        cand = [h for h in hits if any(_match(h, a, c) for a, c in near)]
+        if found and near and not any(_in_order(frags, _squash(h["title"] + h["text"])) for h in cand):
+            out.append({"kind": "quote", "value": quote, "ok": False,
+                        "where": f"적어 둔 출처 조와 다른 원문 — 실제 {_where(found)}"})
             continue
         out.append({"kind": "quote", "value": quote, "ok": found is not None,
                     "where": _where(found) if found else ""})
@@ -177,7 +199,7 @@ if __name__ == "__main__":
     # 빈 입력·인용 없음
     assert rows("") == [] and rows(None) == [] and rows("인용도 조 번호도 없는 문장입니다.") == []
 
-    # fixture 실제 원문 인용(「」, “”, "" 각각) → 모두 ok
+    # fixture 실제 원문 인용(「」, “”) → 모두 ok. 곧은 큰따옴표는 인용문으로 보지 않는다
     good = ("가맹사업법 제14조 ①은 「가맹본부는 가맹계약을 해지하려는 경우에는 가맹점사업자에게 2개월 이상의 유예기간을 두고」"
             "라고 정하고, ②는 “제1항의 규정에 의한 절차를 거치지 아니한 가맹계약의 해지는 그 효력이 없다”고 정합니다. "
             '계약서 제42조 ①도 "이를 시정하지 아니하면 그 계약을 해지한다는 사실을 서면으로 2회 이상 통지하여야 하고"라고 정하며, '
@@ -190,7 +212,6 @@ if __name__ == "__main__":
         ("article", "가맹사업법 제13조", True, L13),
         ("quote", "가맹본부는 가맹계약을 해지하려는 경우에는 가맹점사업자에게 2개월 이상의 유예기간을 두고", True, L14),
         ("quote", "제1항의 규정에 의한 절차를 거치지 아니한 가맹계약의 해지는 그 효력이 없다", True, L14),
-        ("quote", "이를 시정하지 아니하면 그 계약을 해지한다는 사실을 서면으로 2회 이상 통지하여야 하고", True, F42),
         ("quote", "해당사유 및 재공급 요건을 적시한 서면으로 예고하고", True, "외식업 표준가맹계약서 제32조"),
         ("quote", "거절 사유를 적어 서면으로 통지하여야 한다", True, L13),
     ], rows(good)
@@ -231,7 +252,7 @@ if __name__ == "__main__":
     assert q("「서면으로 2회 이상 통지하여야 한다」") == (True, L14)
     assert q("「계약의　위반\n사실을  구체적으로밝히고」") == (True, F42)  # 공백만 다름 → ok
     assert q("「가맹본부는 가맹계약을 해지하려는 경우에는 … 대통령령이 정하는 경우에는 그러하지 아니하다」") == (True, L14)
-    assert q('"가맹본부는 가맹계약을 해지하려는 경우에는 ... 서면으로 2회 이상 통지하여야 한다"') == (True, L14)
+    assert q('“가맹본부는 가맹계약을 해지하려는 경우에는 ... 서면으로 2회 이상 통지하여야 한다”') == (True, L14)
     assert q("「가맹본부는 가맹계약을 해지하려는 경우에는 … 즉시 해지할 수 있다」") == (False, "")  # 뒤 조각 없음
     assert q("「2개월 이상의 유예기간을 두고 … 재공급 요건을 적시한 서면으로 예고하고」") == (False, "")  # 서로 다른 조를 이어 붙임
     # 표준계약서 빈칸 "( )" 자리를 표기 규칙대로 "[귀사 계약서 기준 기재]"로 쓴 인용 → ok, 숫자를 지어내면 불ok
@@ -272,12 +293,12 @@ if __name__ == "__main__":
     # 12-10 교차 검수 반영
     assert [r for r in rows("계약서 제42조 ①은 「제32조에 따라 해지할 수 있다」") if r[0] == "article"] == [
         ("article", "계약서 제42조", True, F42)]  # 인용문 속 조 참조는 안 셈
-    assert rows("「가맹사업거래의 공정화에 관한 법률」 제14조 제1항") == [("article", "제14조", True, L14)]  # 법령명 낫표는 인용문 아님
+    assert rows("「가맹사업거래의 공정화에 관한 법률」 제14조 제1항") == [("article", "가맹사업법 제14조", True, L14)]  # 법령명 낫표는 인용문 아님
     c42 = rag.article_hit(rag.contract_doc("편의점"), "제42조")
     assert rows("편의점 표준가맹계약서 제42조", contract) == [("article", "편의점 표준가맹계약서 제42조", False, "")]  # 업종 혼동
     assert rows("편의점 표준가맹계약서 제42조", contract + [c42])[0][2] is True
     mis = rows("계약서 제32조 제1항은 「서면으로 2회 이상 통지하여야 한다」")  # 법 제14조 문장을 계약서 제32조로 소개
-    assert mis[1] == ("quote", "서면으로 2회 이상 통지하여야 한다", False, f"앞에 적은 조와 다른 원문 — 실제 {L14}"), mis
+    assert mis[1] == ("quote", "서면으로 2회 이상 통지하여야 한다", False, f"적어 둔 출처 조와 다른 원문 — 실제 {L14}"), mis
     assert rows("가맹사업법 제14조 제1항 및 계약서 제42조 제1항은 「서면으로 2회 이상 통지하여야 한다」")[2][2] is True  # 둘 중 하나면 ok
     # 재검수 N1: 괄호·마침표·앞 인용 뒤에 적힌 조는 다음 인용문의 출처로 짝짓지 않는다
     n1 = ("계약서 제41조 제2항은 「전체 가맹계약기간이 10년을 초과하지 아니하는 범위 내에서만 행사할 수 있다.」고 정하고 "
@@ -293,4 +314,21 @@ if __name__ == "__main__":
                         ((2026, 10, 10), (2026, 12, 11)), ((2026, 12, 31), (2027, 3, 1)), ((2026, 4, 30), (2026, 7, 1)),
                         ((2026, 11, 5), (2027, 1, 6)), ((2026, 12, 30), (2027, 3, 1))]:
         assert T(1, date(*first), date(2028, 1, 1))["earliest_date"] == date(*want), (first, want)
+    # 2차 교차 검수: 다른 법·정식 법률명·앞 조의 단서, 출처 짝(뒤 괄호·소개문·근거에 없는 조), 생략부호, 곧은따옴표
+    assert rows("민법 제14조에 따라 해지합니다.", law) == [("article", "다른 법령 제14조", False, "")]
+    assert rows("가맹사업법 제14조에 따라 제42조 제1항의 절차를 거칩니다.") == [
+        ("article", "가맹사업법 제14조", True, L14), ("article", "제42조", True, F42)]
+    assert rows("가맹사업거래의 공정화에 관한 법률 제42조 제1항에 따라") == [("article", "가맹사업법 제42조", False, "")]
+    ok, where = q("계약서 제42조는 「가맹본부는 … 통지 … 없이 … 계약을 해지할 수 있다」고 정합니다.")
+    assert ok is False and where.startswith("생략부호"), where
+    W14 = f"적어 둔 출처 조와 다른 원문 — 실제 {L14}"
+    assert q("「서면으로 2회 이상 통지하여야 한다」(외식업 표준가맹계약서 제32조 제1항)") == (False, W14)
+    assert q("「서면으로 2회 이상 통지하여야 한다」 (가맹사업법 제14조 제1항)") == (True, L14)
+    assert q("외식업 표준가맹계약서 제32조 제1항은 다음과 같이 규정하고 있습니다.\n「서면으로 2회 이상 통지하여야 한다」") == (False, W14)
+    assert q("가맹사업법 제14조 제1항은 다음과 같이 규정하고 있습니다.\n\n「서면으로 2회 이상 통지하여야 한다」") == (True, L14)
+    assert q("계약서 제42조에 따라 해지합니다. 원문은 다음과 같습니다.\n「서면으로 2회 이상 통지하여야 한다」") == (True, L14)  # 앞 문장의 조는 짝 아님
+    assert q("계약서 제99조는 「서면으로 2회 이상 통지하여야 한다」", law) == (False, W14)  # 근거에 없는 조를 출처로 댐
+    twice = rows("가맹사업법 제14조는 「서면으로 2회 이상 통지하여야 한다」. 계약서 제32조 제1항은 「서면으로 2회 이상 통지하여야 한다」")
+    assert [r[2] for r in twice if r[0] == "quote"] == [True, False], twice
+    assert rows('귀하께서 "본사가 일방적으로 공급을 끊을 수 있느냐"고 문의하신 건, "[이전 통지일 기재]"') == []
     print("자체 점검 통과")

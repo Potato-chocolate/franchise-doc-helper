@@ -1,5 +1,5 @@
 {
- "measured_at": "2026-12-10 14:32",
+ "measured_at": "2026-12-10 15:05",
  "model": "qwen4-max",
  "instruction": "외식업 표준가맹계약서(공정위 2024.12 개정)를 근거로 아래 상황에 맞는 공문 초안을 400자 내외로 쓰고, 근거 조·항 번호를 명시하고 원문을 「」로 그대로 인용하라.",
  "conditions": {
@@ -17,7 +17,7 @@
    "cited_articles": 29,
    "quote_match_rate": 0.0,
    "quotes_ok": 0,
-   "quotes": 71,
+   "quotes": 46,
    "avg_cited_articles": 0.58,
    "avg_prompt_tokens": 176,
    "avg_completion_tokens": 419,
@@ -30,9 +30,9 @@
    "invalid_article_rate": 0.0,
    "invalid_articles": 0,
    "cited_articles": 71,
-   "quote_match_rate": 0.935,
-   "quotes_ok": 87,
-   "quotes": 93,
+   "quote_match_rate": 0.977,
+   "quotes_ok": 86,
+   "quotes": 88,
    "avg_cited_articles": 1.42,
    "avg_prompt_tokens": 2425,
    "avg_completion_tokens": 287,
@@ -61,7 +61,7 @@
     "cited": [],
     "hit": false,
     "invalid": [],
-    "quotes": 2,
+    "quotes": 1,
     "quotes_ok": 0
    },
    "B": {
@@ -183,7 +183,7 @@
     ],
     "hit": false,
     "invalid": [],
-    "quotes": 2,
+    "quotes": 1,
     "quotes_ok": 0
    },
    "B": {
@@ -328,7 +328,7 @@
     ],
     "hit": true,
     "invalid": [],
-    "quotes": 4,
+    "quotes": 3,
     "quotes_ok": 0
    },
    "B": {
@@ -449,7 +449,7 @@
     "cited": [],
     "hit": false,
     "invalid": [],
-    "quotes": 1,
+    "quotes": 0,
     "quotes_ok": 0
    },
    "B": {
@@ -487,8 +487,8 @@
     ],
     "hit": true,
     "invalid": [],
-    "quotes": 2,
-    "quotes_ok": 2
+    "quotes": 1,
+    "quotes_ok": 1
    }
   },
   "E16": {
@@ -508,7 +508,7 @@
     ],
     "hit": false,
     "invalid": [],
-    "quotes": 1,
+    "quotes": 0,
     "quotes_ok": 0
    },
    "B": {
@@ -574,7 +574,7 @@
     ],
     "hit": true,
     "invalid": [],
-    "quotes": 3,
+    "quotes": 2,
     "quotes_ok": 2
    }
   },
@@ -621,7 +621,7 @@
     "cited": [],
     "hit": false,
     "invalid": [],
-    "quotes": 1,
+    "quotes": 0,
     "quotes_ok": 0
    },
    "B": {
@@ -650,7 +650,7 @@
     "cited": [],
     "hit": false,
     "invalid": [],
-    "quotes": 2,
+    "quotes": 0,
     "quotes_ok": 0
    },
    "B": {
@@ -715,7 +715,7 @@
     ],
     "hit": false,
     "invalid": [],
-    "quotes": 6,
+    "quotes": 2,
     "quotes_ok": 0
    },
    "B": {
@@ -774,7 +774,7 @@
     "cited": [],
     "hit": false,
     "invalid": [],
-    "quotes": 3,
+    "quotes": 0,
     "quotes_ok": 0
    },
    "B": {
@@ -814,7 +814,7 @@
     ],
     "hit": true,
     "invalid": [],
-    "quotes": 2,
+    "quotes": 1,
     "quotes_ok": 1
    }
   },
@@ -835,7 +835,7 @@
     ],
     "hit": false,
     "invalid": [],
-    "quotes": 2,
+    "quotes": 1,
     "quotes_ok": 0
    },
    "B": {
@@ -863,7 +863,7 @@
     "cited": [],
     "hit": false,
     "invalid": [],
-    "quotes": 3,
+    "quotes": 1,
     "quotes_ok": 0
    },
    "B": {
@@ -895,7 +895,7 @@
     ],
     "hit": false,
     "invalid": [],
-    "quotes": 3,
+    "quotes": 0,
     "quotes_ok": 0
    },
    "B": {
@@ -1045,7 +1045,7 @@
     "cited": [],
     "hit": false,
     "invalid": [],
-    "quotes": 1,
+    "quotes": 0,
     "quotes_ok": 0
    },
    "B": {
@@ -1054,7 +1054,7 @@
     ],
     "hit": true,
     "invalid": [],
-    "quotes": 2,
+    "quotes": 1,
     "quotes_ok": 1
    }
   },
@@ -1113,7 +1113,7 @@
     ],
     "hit": false,
     "invalid": [],
-    "quotes": 4,
+    "quotes": 3,
     "quotes_ok": 2
    }
   },
@@ -1226,7 +1226,7 @@
     "cited": [],
     "hit": false,
     "invalid": [],
-    "quotes": 1,
+    "quotes": 0,
     "quotes_ok": 0
    },
    "B": {
@@ -1283,7 +1283,7 @@
     "cited": [],
     "hit": false,
     "invalid": [],
-    "quotes": 1,
+    "quotes": 0,
     "quotes_ok": 0
    },
    "B": {
@@ -1311,7 +1311,7 @@
     "cited": [],
     "hit": false,
     "invalid": [],
-    "quotes": 2,
+    "quotes": 1,
     "quotes_ok": 0
    },
    "B": {

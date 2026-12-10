@@ -277,6 +277,8 @@ def agent_review(query: str, scope: str, on_progress) -> dict:
     answer = str(best.get("answer") or "")
     if best is not final:
         answer = "(예비 답) " + answer
+    if proc.returncode:
+        answer = f"(에이전트가 오류로 끝남, exit {proc.returncode} — 답이 불완전할 수 있음) " + answer
     results, seen = [], set()
     for r in best.get("results") or []:
         path = Path((r or {}).get("source") or "")
