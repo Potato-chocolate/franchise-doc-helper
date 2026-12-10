@@ -62,8 +62,7 @@ def search_plan(industry: str, doc_type: str) -> list[tuple[str, int]]:
     plan = [(rag.contract_scope(industry), 5)]
     if doc_type in NOTICE_TYPES:
         plan.append((rag.LAW_SCOPE, 3))
-    if doc_type == "해지 통보":
-        plan.append((rag.DECREE_SCOPE, 2))  # 대통령령 즉시 해지 단서 표시용
+    # 시행령의 즉시 해지 단서는 검색 대신 제15조를 고정으로 넣는다(make_draft). 검색하면 무관한 조만 나왔다.
     return plan
 
 
@@ -152,6 +151,8 @@ def make_draft(inp: dict):
         fixed = [h for h in (rag.article_hit(rag.LAW_DOC, "제14조"),
                              rag.article_hit(rag.contract_doc(industry), "제42조")) if h]
     if doc_type == "해지 통보":
+        # 법 제14조 ① 단서의 "대통령령이 정하는 경우"(즉시 해지 사유) = 시행령 제15조
+        fixed += [h for h in (rag.article_hit(rag.DECREE_DOC, "제15조"),) if h]
         termination = verify.check_termination(inp["notice_count"], inp["first_date"], date.today())
     hits = merge(found, fixed)
     extra = {"franchisor": inp["franchisor"], "franchisee": inp["franchisee"],
@@ -175,10 +176,12 @@ def make_draft(inp: dict):
 
 def run_agent(d: dict):
     """② 에이전트 검토: 초안이 인용한 조 번호를 질의에 넣어 AutoRAG Agent 루프로 재확인."""
-    nums = list(dict.fromkeys(ARTICLE_RE.findall(d["text"])))
-    query = (f"{d['situation']} 초안이 인용한 조항: {', '.join(nums) or '없음'}. "
-             "이 인용이 맞는지 확인하고 빠진 근거 조항이 있으면 찾아라.")
+    # 조 번호만 넘기면 법 제14조를 계약서 제14조로 오해한다(12-10 실측). 문서명을 붙여 넘긴다.
+    cited = list(dict.fromkeys(c["where"] or c["value"] for c in d["checks"] if c["kind"] == "article"))
     scope = rag.contract_scope(d["industry"])
+    query = (f"{d['situation']} 초안이 인용한 조항: {', '.join(cited) or '없음'}. "
+             f"검색 범위는 {rag.DOC_LABELS[rag.contract_doc(d['industry'])]}이다(법령 조항은 범위 밖이니 판단하지 마라). "
+             "계약서 조항 인용이 맞는지 확인하고 빠진 계약서 근거 조항이 있으면 찾아라.")
     st.caption("AutoRAG Agent 루프 실행 중 — 약 2분 걸립니다.")
     t0 = time.time()
     try:
