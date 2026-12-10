@@ -14,6 +14,7 @@ from pathlib import Path
 
 import streamlit as st
 
+import chat
 import letter
 import rag
 import verify
@@ -27,6 +28,7 @@ ss.setdefault("draft", None)
 ss.setdefault("agent", None)
 ss.setdefault("rag_log", [])
 ss.setdefault("qwen_log", [])
+ss.setdefault("chat", None)
 
 
 def esc(s: str) -> str:
@@ -116,6 +118,38 @@ def cached_agent(query: str, scope: str) -> dict:
 
     res = rag.agent_review(query, scope, on_progress)
     return {**res, "ran_at": started}
+
+
+def run_chat(up, pasted: str):
+    """대화 기록 분석: 파일이면 글로 옮기고(txt 그대로·캡처 OCR·녹음 ASR) Qwen이 사실·쟁점을 정리한다."""
+    started, how = time.time(), "붙여넣기"
+    try:
+        with st.spinner("대화를 읽고 사실관계·쟁점을 정리하는 중…"):
+            text, how = chat.to_text(up.name, up.getvalue()) if up else (pasted, how)
+            ss.chat = {**chat.analyze(text, date.today()), "how": how}
+    except Exception as e:  # noqa: BLE001 — 화면에 원인을 보이고 멈추지 않는다
+        ss.qwen_log.append({"time": now(), "doc_type": f"대화 분석({how})", "model": letter.MODEL,
+                            "tokens": None, "elapsed": None, "error": mask(str(e))})
+        st.error(f"대화 분석 실패: {mask(str(e))}")
+        return
+    ss.qwen_log.append({"time": now(), "doc_type": f"대화 분석({how})", "model": letter.MODEL,
+                        "tokens": None, "elapsed": time.time() - started, "error": None})
+    st.rerun()
+
+
+def apply_chat():
+    """분석 결과를 입력 칸에 채운다(버튼 콜백 — 위젯이 그려지기 전에 실행돼야 값이 들어간다)."""
+    c = ss.chat
+    ss.situation = c["summary"][:2000]
+    if c["doc_type"]:
+        ss.doc_type = c["doc_type"]
+    ss.notice_count, ss.first_date = c["notice_count"], c["first_date"]
+    ss.chat_applied = True
+
+
+def issue_lines(items) -> str:
+    return "\n".join(f"- {esc(r['issue'])}  \n  └ “{esc(r['quote'])}” "
+                     + ("✅ 대화 원문 확인" if r["found"] else "❓ 대화 원문에서 못 찾음 — 확인 필요") for r in items)
 
 
 def make_draft(inp: dict):
@@ -241,6 +275,36 @@ st.title("본사 가맹관리 문서 도우미")
 st.caption("상황을 적으면 AutoRAG Agent가 표준가맹계약서·가맹사업법에서 근거 조항을 찾고, "
            "Qwen이 조 번호와 원문을 인용한 문서 초안을 씁니다.")
 
+with st.expander("대화 기록으로 상황 채우기 — 메신저 txt·캡처, 통화 녹음 (선택)", expanded=ss.chat is not None):
+    st.caption("Qwen이 대화에서 사실관계와 쟁점을 정리해 아래 입력 칸을 채웁니다. 누가 잘못했는지 판정하지 않으며, "
+               "본사 쪽 책임 소지가 보이면 경고만 하고 작성은 막지 않습니다. 전화번호·이메일·주민번호는 분석 전에 가립니다"
+               "(캡처·녹음은 글로 옮기는 단계에서 원본이 Qwen에 전송됨). 통화 녹음은 상대방 동의를 확인하고 쓰세요.")
+    up = st.file_uploader("대화 파일", type=["txt", "png", "jpg", "jpeg", "wav", "mp3", "m4a"], key="chat_file")
+    pasted = st.text_area("또는 대화 붙여넣기", key="chat_paste", height=90, max_chars=chat.MAX_CHARS)
+    if st.button("대화 분석", key="btn_chat", disabled=not (up or pasted.strip())):
+        run_chat(up, pasted)
+    cr = ss.chat
+    if cr:
+        st.markdown(f"**분석 결과** · {esc(cr['how'])}")
+        if cr["hq_risks"]:
+            st.error(f"**⚠ 본사 쪽 책임 소지 {len(cr['hq_risks'])}건 — 점주가 이 점을 들어 다툴 수 있습니다. "
+                     f"문서를 보내기 전에 사실부터 확인하세요.**\n\n{issue_lines(cr['hq_risks'])}\n\n"
+                     "먼저 검토할 문서: **점주 문의 답변**(사실 확인·해명) 또는 내부 보고. 자동 분석이며 법률 판단이 아닙니다.")
+        if cr["franchisee_issues"]:
+            st.info(f"**점주 쪽 의무 위반 정황 {len(cr['franchisee_issues'])}건**\n\n{issue_lines(cr['franchisee_issues'])}")
+        if not (cr["hq_risks"] or cr["franchisee_issues"]):
+            st.info("대화에서 뚜렷한 쟁점을 찾지 못했습니다.")
+        st.markdown("**채울 내용** — 상황: " + esc(cr["summary"] or "(요약 없음)"))
+        st.caption(f"추천 문서: {cr['doc_type'] or '판단 못 함(현재 선택 유지)'} · 해지 예고 서면 시정요구 "
+                   f"{cr['notice_count']}회" + (f" · 첫 통지일 {cr['first_date']}" if cr["first_date"] else ""))
+        with st.expander(f"타임라인 {len(cr['timeline'])}건 · 대화 원문(개인정보 가림)"):
+            st.markdown("\n".join(f"- {esc(t.get('date', ''))} — {esc(t.get('event', ''))}" for t in cr["timeline"])
+                        or "(타임라인 없음)")
+            st.code(cr["transcript"], language=None, wrap_lines=True)
+        st.button("위 경고를 확인했습니다 — 입력 칸에 채우기" if cr["hq_risks"] else "입력 칸에 채우기",
+                  type="secondary" if cr["hq_risks"] else "primary", on_click=apply_chat, key="btn_apply_chat",
+                  disabled=not cr["summary"])
+
 c1, c2 = st.columns(2)
 industry = c1.selectbox("업종", list(rag.INDUSTRIES), index=0, key="industry")
 doc_type = c2.selectbox("문서 종류", letter.DOC_TYPES, key="doc_type")
@@ -252,7 +316,7 @@ franchisee = c4.text_input("가맹점명", "△△점", key="franchisee")
 notice_count, first_date = 0, None
 if doc_type == "해지 통보":
     c5, c6 = st.columns(2)
-    notice_count = c5.number_input("해지 예고를 담아 보낸 서면 시정요구 횟수", 0, 10, 0, key="notice_count")
+    notice_count = c5.number_input("해지 예고를 담아 보낸 서면 시정요구 횟수", 0, 10, key="notice_count")
     first_date = c6.date_input("첫 통지일(점포 도달일)", value=None, disabled=notice_count == 0, key="first_date")
     if notice_count == 0:
         first_date = None
@@ -291,6 +355,10 @@ if d:
     elif t:
         st.success("가맹사업법 제14조 ① 해지 절차(2개월 이상 유예, 서면 2회 이상 통지) 점검 통과 — "
                    "마지막 시정요구에 적은 시정 기한이 지났는지도 확인하세요")
+
+    if ss.get("chat_applied") and ss.chat and ss.chat["hq_risks"]:
+        st.warning(f"대화 분석에서 본사 쪽 책임 소지 {len(ss.chat['hq_risks'])}건이 나왔습니다 — 발송 전에 사실을 확인하세요. "
+                   "(위 '대화 기록으로 상황 채우기'에서 내용 확인)")
 
     left, right = st.columns([3, 2])
     with left:
@@ -399,7 +467,8 @@ with st.sidebar:
                 continue
             tk = e["tokens"]
             st.markdown(f"{head} · {e['elapsed']:.1f}초")
-            st.caption(f"토큰 prompt {tk['prompt']} / completion {tk['completion']} / total {tk['total']}")
+            if tk:
+                st.caption(f"토큰 prompt {tk['prompt']} / completion {tk['completion']} / total {tk['total']}")
 
 # ── 하단 고정 문구 ───────────────────────────────────
 st.markdown(
