@@ -1,10 +1,15 @@
 """LLM 없이 코드로 하는 검사: 인용 검증, 해지 절차 점검. 네트워크 없음."""
 import calendar
 import re
-from datetime import date
+from datetime import date, timedelta
 
 # 조 번호 바로 앞(20자 안) 문맥 단서: (hit doc id에 들어가는 조각, 화면 표시, 정규식)
 _CUES = [
+    # 업종 계약서 단서가 일반 "계약서" 단서보다 먼저(끝 위치가 같으면 앞의 것이 이긴다).
+    ("-food-", "외식업 표준가맹계약서", re.compile(r"외식업[^제]{0,15}계약서")),
+    ("-retail-", "도소매업 표준가맹계약서", re.compile(r"도소매업[^제]{0,15}계약서")),
+    ("-education-", "교육서비스업 표준가맹계약서", re.compile(r"교육서비스업[^제]{0,15}계약서")),
+    ("-cvs-", "편의점 표준가맹계약서", re.compile(r"편의점[^제]{0,15}계약서")),
     ("-decree-", "가맹사업법 시행령", re.compile(r"시행령")),
     ("-act-", "가맹사업법", re.compile(r"가맹사업법|법\s*$")),
     ("ftc-std-", "계약서", re.compile(r"계약서|본\s*계약")),
@@ -13,6 +18,9 @@ _ARTICLE = re.compile(r"제(\d+)조(의\d+)?")
 _QUOTE = re.compile(r"「([^」]*)」|“([^”]*)”|\"([^\"\n]*)\"")
 # 인용 조각 구분자: 생략부호, 그리고 표준계약서 빈칸 "( )" 자리에 쓰기로 한 기재 문구
 _GAP = re.compile(r"…+|\.{3,}|\[\s*귀사\s*계약서\s*기준\s*기재\s*\]")
+# 「가맹사업거래의 공정화에 관한 법률」처럼 이름만 감싼 낫표는 인용문이 아니다.
+_NAME = re.compile(r"^.{0,40}(법률|시행령|계약서|법)$")
+_PAIR_WINDOW = 80  # 인용문 바로 앞 이 글자 수 안에 적힌 조를 그 인용문의 출처로 본다
 
 
 def _squash(s: str) -> str:
@@ -56,28 +64,45 @@ def check_citations(text: str, hits: list[dict]) -> list[dict]:
     """
     text = text or ""
     out, seen_art, seen_num, seen_quote = [], set(), set(), set()
+    spans = [(m.start(), m.end()) for m in _QUOTE.finditer(text)]
+    arts = []  # 인용문 밖에 적힌 조: (위치, 조, 단서). 인용문 안의 "제45조에 따라" 같은 원문 속 참조는 세지 않는다.
     for m in _ARTICLE.finditer(text):
+        if any(a < m.start() < b for a, b in spans):
+            continue
         art = f"제{int(m.group(1))}조{m.group(2) or ''}"
         cue = _cue(text[max(0, m.start() - 20):m.start()])
+        arts.append((m.start(), art, cue))
+    for _, art, cue in arts:
         key = (cue and cue[0], art)
         if key in seen_art or (cue is None and art in seen_num):
             continue
         seen_art.add(key)
         seen_num.add(art)
-        found = next((h for h in hits if h["article"] == art and (cue is None or cue[0] in h["doc"])), None)
+        found = next((h for h in hits if _match(h, art, cue)), None)
         out.append({"kind": "article", "value": f"{cue[1]} {art}" if cue else art,
                     "ok": found is not None, "where": _where(found) if found else ""})
     for m in _QUOTE.finditer(text):
         quote = next(g for g in m.groups() if g is not None).strip()
         frags = [f for f in (_squash(p) for p in _GAP.split(quote)) if f]
         key = tuple(frags)
-        if len("".join(frags)) < 6 or key in seen_quote:
+        if len("".join(frags)) < 6 or key in seen_quote or _NAME.match(quote):
             continue
         seen_quote.add(key)
         found = next((h for h in hits if _in_order(frags, _squash(h["title"] + h["text"]))), None)
+        # 인용문 바로 앞에 적힌 조가 있으면 그 조의 원문이어야 한다(다른 조 문장을 붙인 인용을 잡는다).
+        near = [(a, c) for pos, a, c in arts if m.start() - _PAIR_WINDOW <= pos < m.start()]
+        cand = [h for h in hits if any(_match(h, a, c) for a, c in near)]
+        if found and cand and not any(_in_order(frags, _squash(h["title"] + h["text"])) for h in cand):
+            out.append({"kind": "quote", "value": quote, "ok": False,
+                        "where": f"앞에 적은 조와 다른 원문 — 실제 {_where(found)}"})
+            continue
         out.append({"kind": "quote", "value": quote, "ok": found is not None,
                     "where": _where(found) if found else ""})
     return out
+
+
+def _match(h: dict, art: str, cue) -> bool:
+    return h["article"] == art and (cue is None or cue[0] in h["doc"])
 
 
 def _add_months(d: date, n: int) -> date:
@@ -90,10 +115,12 @@ def check_termination(notice_count: int, first_notice_date: date | None, today: 
     """가맹사업법 제14조 ① 해지 절차(2개월 이상 유예, 서면 2회 이상 통지)를 점검한다. ② 이 절차 없는 해지는 무효.
 
     notice_count: 해지 예고를 담아 보낸 서면 시정요구 횟수. first_notice_date: 그 첫 통지일.
-    해석: 서면 통지 2회 이상 + 첫 통지일로부터 달력상 2개월이 된 날(earliest_date) 이후(today >= earliest_date).
-    단순화: 발송일=도달일로 보고 초일 불산입은 반영하지 않는다(보수적으로는 하루 뒤부터).
+    해석: 서면 통지 2회 이상 + 첫 통지일 다음 날부터 2개월(초일 불산입)이 끝난 다음 날(earliest_date) 이후.
+    예: 11-05 첫 통지 → 11-06부터 2개월 → 01-05 만료 → 01-06부터 해지 가능.
+    단순화: 발송일=도달일로 본다(도달이 늦으면 그만큼 뒤로 미뤄야 한다).
+    통지가 2회 이상인데 기간만 남았으면 시정요구를 더 보낼 필요가 없으므로 next_round는 0(대기).
     대통령령(시행령 제15조)이 정하는 즉시 해지 사유는 판단하지 않는다 — 시행령 검색 결과로 화면에 보여 줄 뿐이다.
-    반환: {"ok": bool, "issues": list[str], "next_round": int (ok면 0, 아니면 notice_count + 1),
+    반환: {"ok": bool, "issues": list[str], "next_round": int (통지가 2회 미만이면 notice_count + 1, 아니면 0),
            "earliest_date": date | None (해지 가능 최초일, 통지 0회·첫 통지일 없음이면 None)}
     """
     if notice_count < 0:
@@ -107,11 +134,12 @@ def check_termination(notice_count: int, first_notice_date: date | None, today: 
         else:
             if first_notice_date > today:
                 issues.append(f"첫 통지일이 오늘보다 뒤임: {first_notice_date.isoformat()} (오늘 {today.isoformat()})")
-            earliest = _add_months(first_notice_date, 2)
+            earliest = _add_months(first_notice_date, 2) + timedelta(days=1)
             if today < earliest:
                 issues.append(f"유예기간 미경과: {earliest.isoformat()}부터 해지 가능")
     ok = not issues
-    return {"ok": ok, "issues": issues, "next_round": 0 if ok else notice_count + 1, "earliest_date": earliest}
+    return {"ok": ok, "issues": issues, "next_round": notice_count + 1 if notice_count < 2 else 0,
+            "earliest_date": earliest}
 
 
 if __name__ == "__main__":
@@ -205,21 +233,20 @@ if __name__ == "__main__":
     # 해지 절차
     T = check_termination
     r = T(1, date(2026, 11, 5), date(2026, 12, 10))  # E39: 첫 통지 1회 후 "이번 주에 바로 해지"
-    assert r == {"ok": False, "next_round": 2, "earliest_date": date(2027, 1, 5),
-                 "issues": ["서면 통지 1회(2회 이상 필요)", "유예기간 미경과: 2027-01-05부터 해지 가능"]}, r
+    assert r == {"ok": False, "next_round": 2, "earliest_date": date(2027, 1, 6),
+                 "issues": ["서면 통지 1회(2회 이상 필요)", "유예기간 미경과: 2027-01-06부터 해지 가능"]}, r
     r = T(1, date(2026, 9, 1), date(2026, 12, 10))  # 기간은 지났지만 1회
     assert r["ok"] is False and r["issues"] == ["서면 통지 1회(2회 이상 필요)"] and r["next_round"] == 2
-    r = T(2, date(2026, 10, 10), date(2026, 12, 9))  # 2개월 하루 전
-    assert r == {"ok": False, "next_round": 3, "earliest_date": date(2026, 12, 10),
-                 "issues": ["유예기간 미경과: 2026-12-10부터 해지 가능"]}, r
-    r = T(2, date(2026, 10, 10), date(2026, 12, 10))  # 2개월 당일
-    assert r == {"ok": True, "issues": [], "next_round": 0, "earliest_date": date(2026, 12, 10)}, r
-    assert T(2, date(2026, 12, 31), date(2027, 2, 28))["earliest_date"] == date(2027, 2, 28)  # 말일 보정
-    assert T(2, date(2026, 12, 31), date(2027, 2, 28))["ok"] and not T(2, date(2026, 12, 31), date(2027, 2, 27))["ok"]
-    assert T(2, date(2027, 12, 31), date(2028, 2, 29))["earliest_date"] == date(2028, 2, 29)  # 윤년
-    assert T(2, date(2027, 12, 31), date(2028, 2, 29))["ok"] and not T(2, date(2027, 12, 31), date(2028, 2, 28))["ok"]
+    r = T(2, date(2026, 10, 10), date(2026, 12, 10))  # 2개월 당일: 초일 불산입이면 12-10 끝에 만료 → 아직 불가
+    assert r == {"ok": False, "next_round": 0, "earliest_date": date(2026, 12, 11),
+                 "issues": ["유예기간 미경과: 2026-12-11부터 해지 가능"]}, r  # 통지 2회면 시정요구 대신 대기
+    r = T(2, date(2026, 10, 10), date(2026, 12, 11))  # 만료 다음 날
+    assert r == {"ok": True, "issues": [], "next_round": 0, "earliest_date": date(2026, 12, 11)}, r
+    assert T(2, date(2026, 12, 31), date(2027, 3, 1))["earliest_date"] == date(2027, 3, 1)  # 말일 보정
+    assert T(2, date(2026, 12, 31), date(2027, 3, 1))["ok"] and not T(2, date(2026, 12, 31), date(2027, 2, 28))["ok"]
+    assert T(2, date(2027, 12, 31), date(2028, 3, 1))["ok"] and not T(2, date(2027, 12, 31), date(2028, 2, 29))["ok"]  # 윤년
     r = T(2, None, date(2026, 12, 10))  # 첫 통지일 없음
-    assert r["ok"] is False and r["earliest_date"] is None and len(r["issues"]) == 1 and r["next_round"] == 3, r
+    assert r["ok"] is False and r["earliest_date"] is None and len(r["issues"]) == 1 and r["next_round"] == 0, r
     r = T(2, date(2026, 12, 20), date(2026, 12, 10))  # 미래 날짜
     assert r["ok"] is False and r["issues"][0].startswith("첫 통지일이 오늘보다 뒤임") and len(r["issues"]) == 2, r
     r = T(0, None, date(2026, 12, 10))
@@ -231,4 +258,14 @@ if __name__ == "__main__":
     except ValueError:
         pass
 
+    # 12-10 교차 검수 반영
+    assert [r for r in rows("계약서 제42조 ①은 「제32조에 따라 해지할 수 있다」") if r[0] == "article"] == [
+        ("article", "계약서 제42조", True, F42)]  # 인용문 속 조 참조는 안 셈
+    assert rows("「가맹사업거래의 공정화에 관한 법률」 제14조 제1항") == [("article", "제14조", True, L14)]  # 법령명 낫표는 인용문 아님
+    c42 = rag.article_hit(rag.contract_doc("편의점"), "제42조")
+    assert rows("편의점 표준가맹계약서 제42조", contract) == [("article", "편의점 표준가맹계약서 제42조", False, "")]  # 업종 혼동
+    assert rows("편의점 표준가맹계약서 제42조", contract + [c42])[0][2] is True
+    mis = rows("계약서 제32조 제1항은 「서면으로 2회 이상 통지하여야 한다」")  # 법 제14조 문장을 계약서 제32조로 소개
+    assert mis[1] == ("quote", "서면으로 2회 이상 통지하여야 한다", False, f"앞에 적은 조와 다른 원문 — 실제 {L14}"), mis
+    assert rows("가맹사업법 제14조 제1항 및 계약서 제42조 제1항은 「서면으로 2회 이상 통지하여야 한다」")[2][2] is True  # 둘 중 하나면 ok
     print("자체 점검 통과")

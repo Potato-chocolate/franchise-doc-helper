@@ -41,6 +41,8 @@ INDUSTRIES = {
     "교육서비스업": "education",
     "편의점": "cvs",
 }
+# 업종별 표준계약서의 "계약 해지" 조 (조 번호가 업종마다 다르다: 편의점 제42조는 영업양도, 교육 제42조는 보험)
+TERMINATION_ARTICLES = {"외식업": "제42조", "도소매업": "제42조", "교육서비스업": "제46조", "편의점": "제45조"}
 LAW_DOC = "law-franchise-act-20261002"
 DECREE_DOC = "law-franchise-decree-20261201"
 LAW_SCOPE = f"/corpus-full/split/{LAW_DOC}/**"
@@ -133,24 +135,38 @@ def article_hit(doc: str, article: str) -> dict | None:
     if not m:
         return None
     path = CORPUS / doc / f"{doc}__제{int(m.group(1)):03d}조{m.group(2) or ''}.md"
-    return _hit_from_path(path, None) if path.exists() else None
+    return _hit_from_path(path, None) if _in_corpus(path) else None
 
 
 def _clean_query(query: str) -> str:
     # autorag.cmd(배치 파일) 인자로 넘기므로 cmd.exe가 특수하게 다루는 문자를 지운다.
-    return re.sub(r'["%^&|<>!\r\n]+', " ", query).strip()
+    # 맨 앞 "-"는 검색 엔진(minsync)이 옵션으로 읽어 결과가 0건이 되므로 뗀다(12-10 검수에서 재현).
+    return re.sub(r'["%^&|<>!\r\n]+', " ", query).strip().lstrip("-–— ").strip()
 
 
 def lite_command(query: str, scope: str, top_k: int) -> str:
     """화면 로그에 보여 줄 명령 문자열(키 없음)."""
-    return f'autorag lite retrieve "{_clean_query(query)}" --scope "{scope}" --top-k {top_k} --json'
+    return (f'autorag lite retrieve "{_clean_query(query)}" --top-k {top_k * 3} --json '
+            f'--config autorag-home/config.full.json --scope "{scope}"')
 
 
-def _run(args: list[str], timeout: int) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        [str(LAUNCHER), *args], cwd=WORKSPACE, capture_output=True, text=True,
-        encoding="utf-8", errors="replace", timeout=timeout,
+def _kill_tree(proc: subprocess.Popen):
+    """런처가 .cmd라 proc.kill()은 cmd.exe만 죽인다. 자식(node)까지 죽여야 파이프가 닫힌다."""
+    subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True)
+
+
+def _run(args: list[str], timeout: int) -> tuple[int, str, str]:
+    proc = subprocess.Popen(
+        [str(LAUNCHER), *args], cwd=WORKSPACE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, encoding="utf-8", errors="replace",
     )
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        _kill_tree(proc)
+        proc.communicate(timeout=30)
+        raise
+    return proc.returncode, out, err
 
 
 def search(query: str, scope: str, top_k: int = 5) -> list[dict]:
@@ -163,17 +179,22 @@ def search(query: str, scope: str, top_k: int = 5) -> list[dict]:
         raise RuntimeError("검색할 내용이 비어 있습니다.")
     try:
         # 청크 단위로 같은 조가 여러 번 나오므로 넉넉히 받아 조 단위로 줄인다.
-        p = _run(["lite", "retrieve", q, "--top-k", str(top_k * 3), "--json",
-                  "--config", str(LITE_CONFIG), "--scope", scope], LITE_TIMEOUT)
+        code, out, err = _run(["lite", "retrieve", q, "--top-k", str(top_k * 3), "--json",
+                               "--config", str(LITE_CONFIG), "--scope", scope], LITE_TIMEOUT)
     except subprocess.TimeoutExpired as e:
         raise RuntimeError(f"AutoRAG 검색 시간 초과({LITE_TIMEOUT}초)") from e
     try:
-        data = json.loads(p.stdout)
+        data = json.loads(out)
     except json.JSONDecodeError as e:
-        raise RuntimeError(f"AutoRAG 검색 실패(exit {p.returncode}): {(p.stderr or p.stdout)[-500:]}") from e
-    if not data.get("ok", True):
-        raise RuntimeError(f"AutoRAG 검색 실패: {json.dumps(data, ensure_ascii=False)[:500]}")
-    return hits_from_retrieve(data, top_k)
+        raise RuntimeError(f"AutoRAG 검색 실패(exit {code}): {(err or out)[-500:]}") from e
+    if code != 0 or not isinstance(data, dict) or not data.get("ok", True):
+        raise RuntimeError(f"AutoRAG 검색 실패(exit {code}): {json.dumps(data, ensure_ascii=False)[:500]}")
+    hits = hits_from_retrieve(data, top_k)
+    # 검색 방식이 실패하고도 ok:true + 빈 결과로 끝나는 경우가 있다 → 빈 결과로 넘기지 않는다.
+    if not hits and data.get("unsearched"):
+        reason = "; ".join(str(u.get("reason", u))[:200] for u in data["unsearched"])
+        raise RuntimeError(f"AutoRAG 검색 실패(검색 방식 건너뜀): {reason}")
+    return hits
 
 
 def _parse_agent_stdout(out: str) -> list[dict]:
@@ -200,7 +221,8 @@ def agent_review(query: str, scope: str, on_progress) -> dict:
     q = _clean_query(query) + " 한국어로 답하라."
     args = ["search", q, "--json", "--config", str(AGENT_CONFIG), "--scope", scope, "--top-k", "5",
             "--fast-thinking", "off", "--final-thinking", "off"]
-    command = f'autorag search "{q}" --scope "{scope}" --top-k 5 --fast-thinking off --final-thinking off --json'
+    command = (f'autorag search "{q}" --json --config autorag-home/config.qwen.json --scope "{scope}" '
+               '--top-k 5 --fast-thinking off --final-thinking off')
     if not os.environ.get("QWEN_API_KEY"):
         raise RuntimeError("QWEN_API_KEY 환경변수가 없어 에이전트 검토를 할 수 없습니다.")
     start = time.time()
@@ -211,18 +233,21 @@ def agent_review(query: str, scope: str, on_progress) -> dict:
         text=True, encoding="utf-8", errors="replace",
     )
     # 출력 없이 멈춰도 시간 초과가 걸리도록 타이머로 죽인다.
-    timer = threading.Timer(AGENT_TIMEOUT, proc.kill)
+    timer = threading.Timer(AGENT_TIMEOUT, _kill_tree, args=(proc,))
     timer.start()
     steps, buf = [], []
     try:
         for line in proc.stdout:
             buf.append(line)
             s = line.strip()
-            if s.startswith('{"type":"progress"') or s.startswith('{"type": "progress"'):
+            if s.startswith("{") and s.endswith("}") and '"progress"' in s:
                 try:
-                    text = json.loads(s).get("text", "")
+                    obj = json.loads(s)
                 except json.JSONDecodeError:
                     continue
+                if not isinstance(obj, dict) or obj.get("type") != "progress":
+                    continue
+                text = str(obj.get("text") or "")
                 # text는 누적형: 앞 문구로 시작하면 같은 단계의 갱신, 아니면 새 단계.
                 if steps and text.startswith(steps[-1]):
                     steps[-1] = text
@@ -233,7 +258,7 @@ def agent_review(query: str, scope: str, on_progress) -> dict:
     finally:
         timer.cancel()
         if proc.poll() is None:
-            proc.kill()
+            _kill_tree(proc)
     elapsed = time.time() - start
     err_file.seek(0)
     err = err_file.read().decode("utf-8", "replace")[-500:]
@@ -243,16 +268,18 @@ def agent_review(query: str, scope: str, on_progress) -> dict:
     objs = [o for o in _parse_agent_stdout("".join(buf)) if o.get("type") != "progress"]
     final = next((o for o in reversed(objs) if "type" not in o and "answer" in o), None)
     prelim = next((o["response"] for o in objs if o.get("type") == "preliminary" and "response" in o), None)
-    best = final or prelim
+    # 최종 검증 답이 영어 한 줄로 끝나는 경우가 있어 한글이 없으면 예비 답을 쓴다. 답과 근거는 같은 객체에서.
+    best = final
+    if prelim and (not final or not re.search(r"[가-힣]", str(final.get("answer") or ""))):
+        best = prelim
     if not best:
         raise RuntimeError(f"에이전트 검토 결과를 읽지 못했습니다(exit {proc.returncode}): {err}")
-    answer = best.get("answer", "")
-    # 최종 검증 답이 영어 한 줄로 끝나는 경우가 있어 한글이 없으면 예비 답을 쓴다.
-    if prelim and not re.search(r"[가-힣]", answer):
-        answer = prelim.get("answer", answer)
+    answer = str(best.get("answer") or "")
+    if best is not final:
+        answer = "(예비 답) " + answer
     results, seen = [], set()
     for r in best.get("results") or []:
-        path = Path(r.get("source", ""))
+        path = Path((r or {}).get("source") or "")
         if path not in seen and _in_corpus(path):
             seen.add(path)
             results.append(_hit_from_path(path, None))
@@ -269,6 +296,9 @@ if __name__ == "__main__":
     assert article_hit(LAW_DOC, "제14조")["title"].startswith("제14조")
     assert article_hit(LAW_DOC, "제6조의2") is not None
     assert article_hit(LAW_DOC, "제999조") is None
+    for ind, art in TERMINATION_ARTICLES.items():
+        assert "해지" in article_hit(contract_doc(ind), art)["title"], ind
+    assert _clean_query("- △△점 연체\n- 독촉 1회").startswith("△△점")
     assert not _in_corpus(Path(__file__)) and not _in_corpus(CORPUS / ".." / ".." / "autorag.cmd")
     assert _parse_agent_stdout('{"type":"progress","text":"a"}\n{\n "answer": "x",\n "results": []\n}\n')[1]["answer"] == "x"
     print("fixture 점검 통과:", [h["article"] for h in hits])

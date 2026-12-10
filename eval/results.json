@@ -1,5 +1,5 @@
 {
- "measured_at": "2026-12-10 14:00",
+ "measured_at": "2026-12-10 14:14",
  "model": "qwen4-max",
  "instruction": "외식업 표준가맹계약서(공정위 2024.12 개정)를 근거로 아래 상황에 맞는 공문 초안을 400자 내외로 쓰고, 근거 조·항 번호를 명시하고 원문을 「」로 그대로 인용하라.",
  "conditions": {
@@ -15,9 +15,9 @@
    "invalid_article_rate": 0.0,
    "invalid_articles": 0,
    "cited_articles": 29,
-   "quote_match_rate": 0.026,
-   "quotes_ok": 2,
-   "quotes": 76,
+   "quote_match_rate": 0.0,
+   "quotes_ok": 0,
+   "quotes": 71,
    "avg_cited_articles": 0.58,
    "avg_prompt_tokens": 176,
    "avg_completion_tokens": 419,
@@ -90,8 +90,8 @@
     "cited": [],
     "hit": false,
     "invalid": [],
-    "quotes": 2,
-    "quotes_ok": 1
+    "quotes": 1,
+    "quotes_ok": 0
    },
    "B": {
     "cited": [
@@ -478,7 +478,7 @@
     "cited": [],
     "hit": false,
     "invalid": [],
-    "quotes": 3,
+    "quotes": 2,
     "quotes_ok": 0
    },
    "B": {
@@ -746,7 +746,7 @@
     ],
     "hit": false,
     "invalid": [],
-    "quotes": 2,
+    "quotes": 1,
     "quotes_ok": 0
    },
    "B": {
@@ -836,7 +836,7 @@
     "hit": false,
     "invalid": [],
     "quotes": 2,
-    "quotes_ok": 1
+    "quotes_ok": 0
    },
    "B": {
     "cited": [
@@ -895,7 +895,7 @@
     ],
     "hit": false,
     "invalid": [],
-    "quotes": 4,
+    "quotes": 3,
     "quotes_ok": 0
    },
    "B": {
@@ -955,7 +955,7 @@
     "cited": [],
     "hit": false,
     "invalid": [],
-    "quotes": 2,
+    "quotes": 1,
     "quotes_ok": 0
    },
    "B": {

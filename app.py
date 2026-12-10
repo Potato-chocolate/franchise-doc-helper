@@ -125,6 +125,14 @@ def make_draft(inp: dict):
     if not situation:
         st.error("상황을 입력하세요.")
         return
+    termination = None
+    if doc_type == "해지 통보":
+        termination = verify.check_termination(inp["notice_count"], inp["first_date"], date.today())
+        if not termination["ok"] and termination["next_round"] == 0:
+            # 서면 통지는 이미 2회 이상이라 시정요구를 더 쓸 일이 없다. 해지 통보도 아직 무효 위험.
+            st.error("**가맹사업법 제14조 해지 절차 미충족 — 지금 해지하면 무효 위험. 시정요구는 이미 2회 이상이므로 "
+                     "추가 문서 없이 기다리세요.**\n" + "\n".join(f"- {esc(i)}" for i in termination["issues"]))
+            return
     plan = search_plan(industry, doc_type)
     scopes, top_ks = tuple(s for s, _ in plan), tuple(k for _, k in plan)
     t0 = time.time()
@@ -146,15 +154,14 @@ def make_draft(inp: dict):
         st.warning("검색 결과 없음 — 상황을 더 구체적으로 적어 주세요. Qwen은 호출하지 않았습니다.")
         return
 
-    fixed, termination = [], None
-    if doc_type in ("시정요구", "해지 통보"):  # 04 문서 10-4: 해지·시정이면 법 제14조·계약서 제42조를 항상 근거에
+    fixed = []
+    if doc_type in ("시정요구", "해지 통보"):  # 04 문서 10-4: 해지·시정이면 법 제14조·계약서 해지 조항을 항상 근거에
         fixed = [h for h in (rag.article_hit(rag.LAW_DOC, "제14조"),
-                             rag.article_hit(rag.contract_doc(industry), "제42조")) if h]
+                             rag.article_hit(rag.contract_doc(industry), rag.TERMINATION_ARTICLES[industry])) if h]
     if doc_type == "해지 통보":
         # 법 제14조 ① 단서의 "대통령령이 정하는 경우"(즉시 해지 사유) = 시행령 제15조
         fixed += [h for h in (rag.article_hit(rag.DECREE_DOC, "제15조"),) if h]
-        termination = verify.check_termination(inp["notice_count"], inp["first_date"], date.today())
-    hits = merge(found, fixed)
+    hits = merge(fixed, found)  # 고정 조항을 앞에: 근거 블록 길이 상한에 걸려도 빠지지 않게
     extra = {"franchisor": inp["franchisor"], "franchisee": inp["franchisee"],
              "industry": industry, "termination": termination}
     with st.spinner(f"Qwen({letter.MODEL})이 초안을 쓰는 중…"):
@@ -168,7 +175,7 @@ def make_draft(inp: dict):
     log_qwen(doc_type, out)
     ss.draft = {**inp, "situation": situation, "inputs": dict(inp), "extra": extra, "termination": termination,
                 "hits": hits, "fixed_sources": {h["source"] for h in fixed}, "agent_sources": set(),
-                "doc_type_used": out.get("doc_type_used", doc_type), "text": out["text"], "model": out["model"], "tokens": out["tokens"], "elapsed": out["elapsed"],
+                "doc_type_used": out.get("doc_type_used", doc_type), "warnings": out.get("warnings", []), "text": out["text"], "model": out["model"], "tokens": out["tokens"], "elapsed": out["elapsed"],
                 "checks": verify.check_citations(out["text"], hits), "with_agent": False}
     ss.agent = None
     st.rerun()
@@ -211,7 +218,7 @@ def rewrite_with_agent(d: dict, a: dict):
             return
     log_qwen(d["doc_type"], out)
     ss.draft = {**d, "hits": hits, "agent_sources": {h["source"] for h in a["results"]},
-                "doc_type_used": out.get("doc_type_used", d["doc_type"]), "text": out["text"], "model": out["model"], "tokens": out["tokens"], "elapsed": out["elapsed"],
+                "doc_type_used": out.get("doc_type_used", d["doc_type"]), "warnings": out.get("warnings", []), "text": out["text"], "model": out["model"], "tokens": out["tokens"], "elapsed": out["elapsed"],
                 "checks": verify.check_citations(out["text"], hits), "with_agent": True}
     st.rerun()
 
@@ -259,8 +266,12 @@ if d:
         lines = [f"**가맹사업법 제14조 해지 절차 미충족 — 지금 해지하면 무효 위험. "
                  f"대신 {t['next_round']}차 시정요구를 작성했습니다**"]
         lines += [f"- {esc(i)}" for i in t["issues"]]
-        lines.append(f"- 해지 가능 최초일: {t['earliest_date']}" if t["earliest_date"]
-                     else "- 해지 가능 최초일: 서면 시정요구를 보낸 뒤 계산됩니다")
+        if d["notice_count"] >= 2 and t["earliest_date"]:
+            lines.append(f"- 해지 가능 최초일: {t['earliest_date']}")
+        elif t["earliest_date"]:
+            lines.append(f"- 이번 시정요구까지 보내 서면 통지가 2회가 되고, {t['earliest_date']} 이후 시정 기한이 지나야 해지 가능")
+        else:
+            lines.append("- 해지 가능 최초일: 서면 시정요구를 보낸 뒤 계산됩니다")
         st.error("\n".join(lines))
     elif t:
         st.success("가맹사업법 제14조 ① 해지 절차(2개월 이상 유예, 서면 2회 이상 통지) 점검 통과")
@@ -270,6 +281,8 @@ if d:
         st.subheader(f"초안 — {d['doc_type_used']}" + (" (에이전트 근거 반영)" if d["with_agent"] else ""))
         tk = d["tokens"]
         st.caption(f"{d['model']} · 토큰 {tk['prompt']}+{tk['completion']}={tk['total']} · {d['elapsed']:.1f}초")
+        for w in d.get("warnings", []):
+            st.warning(w)
         st.code(d["text"], language=None, wrap_lines=True)
 
     with right:
@@ -284,7 +297,8 @@ if d:
                         f"인용문 {sum(c['ok'] for c in quotes)}/{len(quotes)} 원문 일치**")
         for c in checks:
             value = f"**{esc(c['value'])}**" if c["kind"] == "article" else f"「{esc(c['value'])}」"
-            where = esc(c["where"]) if c["ok"] else "**검색된 원문에 없음 — 발송 전 확인**"
+            where = (esc(c["where"]) if c["ok"] else f"**{esc(c['where'])} — 발송 전 확인**" if c["where"]
+                     else "**검색된 원문에 없음 — 발송 전 확인**")
             label = "조 번호" if c["kind"] == "article" else "인용문"
             st.markdown(f"{'✅' if c['ok'] else '❌'} {label} {value} — {where}")
 

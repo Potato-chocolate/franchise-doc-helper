@@ -47,9 +47,9 @@ NOTICE_PROMPT = """문서 종류: {round}차 시정요구서(해지 예고).
 - 본문에 점검 결과나 "지금은 해지할 수 없다", "해지의 효력이 없다" 같은 본부 내부 판단을 쓰지 않는다.
 - 제목에 '해지 통보'를 쓰지 않는다. 제목에 "{round}차 시정요구"가 드러나게 한다.
 - 위반 사실을 구체적으로 적는다. 이전 서면 시정요구가 있었다면 날짜를 "[이전 통지일 기재]"로 두고 언급한다.
-- 시정 기한은 2개월 이상 유예기간을 두어 "[발송일로부터 2개월 이상 경과한 날짜 기재]"로 쓴다.
+- 시정 기한은 {deadline}로 쓴다.
 - 기한까지 시정하지 아니하면 가맹계약을 해지한다는 사실을 분명히 예고한다.
-- [근거 조항]에 있으면 가맹사업법 제14조 제1항과 표준가맹계약서 제42조 제1항을 「 」로 인용하되, 2개월 이상 유예기간을 두고 기한까지 시정하지 아니하면 해지함을 통지하는 근거로만 쓴다."""
+- [근거 조항]에 있으면 가맹사업법 제14조 제1항과 표준가맹계약서의 계약 해지 조항(조 제목에 '해지'가 든 조. 업종마다 조 번호가 다르다)을 「 」로 인용하되, 2개월 이상 유예기간을 두고 기한까지 시정하지 아니하면 해지함을 통지하는 근거로만 쓴다."""
 
 
 def _context(hits: list[dict]) -> str:
@@ -91,9 +91,14 @@ def write(doc_type: str, situation: str, hits: list[dict], extra: dict | None = 
         raise RuntimeError("근거 조항이 없어 초안을 쓸 수 없습니다. 먼저 검색하세요.")
 
     t = extra.get("termination")
-    if doc_type == "해지 통보" and t and not t["ok"]:
+    if doc_type == "해지 통보" and t and not t["ok"] and t["next_round"] > 0:
         used = f"{t['next_round']}차 시정요구(해지 예고)"
-        task = NOTICE_PROMPT.format(round=t["next_round"], issues="; ".join(t["issues"]) or "요건 미충족")
+        # 시정 기한은 해지 절차 점검의 기산점(첫 통지일 + 2개월, 초일 불산입)과 맞춘다.
+        e = t.get("earliest_date")
+        deadline = (f'"[{e.year}년 {e.month}월 {e.day}일 이후의 날짜 기재]"' if e and e > date.today()
+                    else '"[발송일로부터 2개월 이상 경과한 날짜 기재]"')
+        task = NOTICE_PROMPT.format(round=t["next_round"], issues="; ".join(t["issues"]) or "요건 미충족",
+                                    deadline=deadline)
     else:
         used, task = doc_type, PROMPTS[doc_type]
 
@@ -112,16 +117,18 @@ def write(doc_type: str, situation: str, hits: list[dict], extra: dict | None = 
     text = _fix_blanks((choice.message.content or "").strip()) if choice else ""
     if not text:
         raise RuntimeError(f"Qwen 응답이 비어 있습니다(finish_reason={choice and choice.finish_reason}).")
-    if choice.finish_reason == "length":
-        raise RuntimeError("Qwen 응답이 길이 제한으로 잘렸습니다. 근거 조항 수를 줄여 다시 시도하세요.")
-    text, fix_usage = _fix_hanja(client, key, text)
-    usages = [u for u in (resp.usage, fix_usage) if u]
+    if choice.finish_reason in ("length", "content_filter"):
+        raise RuntimeError(f"Qwen 응답이 중간에 끊겼습니다(finish_reason={choice.finish_reason}). 다시 시도하세요.")
+    text, fix_usages = _fix_hanja(client, key, text)
+    usages = [u for u in [resp.usage, *fix_usages] if u]
+    left = [line.strip() for line in text.splitlines() if CJK.search(line)]
     return {
         "text": text,
         "model": resp.model or MODEL,
-        "tokens": {k: sum(getattr(u, f"{k}_tokens") for u in usages) for k in ("prompt", "completion", "total")},
+        "tokens": {k: sum(getattr(u, f"{k}_tokens") or 0 for u in usages) for k in ("prompt", "completion", "total")},
         "elapsed": time.perf_counter() - start,
         "doc_type_used": used,
+        "warnings": [f"한자·중국어가 남은 줄 {len(left)}개 — 발송 전 고칠 것: " + " / ".join(x[:40] for x in left[:3])] if left else [],
     }
 
 
@@ -136,25 +143,29 @@ def _chat(client: OpenAI, key: str, messages: list[dict]):
 def _fix_hanja(client: OpenAI, key: str, text: str):
     """Qwen이 가끔 섞는 한자·중국어(예: "贵", "双方的")가 든 줄만 한 번 더 고친다.
 
-    지시문으로는 막히지 않아(실측 4건 중 2건) 코드로 보정한다. 고친 줄 수가 어긋나거나 호출이 실패하면 원문을 둔다.
-    반환: (text, usage 또는 None)
+    지시문으로는 막히지 않아(실측 4건 중 2건) 코드로 보정한다. 한자가 없어진 줄만 받고, 남은 줄은 한 번 더 고친다.
+    그래도 남으면 원문을 두고 write()가 경고(warnings)로 알린다.
+    반환: (text, [usage, ...])
     """
-    lines = text.splitlines()
-    bad = [i for i, line in enumerate(lines) if CJK.search(line)]
-    if not bad:
-        return text, None
-    try:
-        resp = _chat(client, key, [{"role": "user", "content":
-            "다음 줄들에 섞인 한자·중국어 낱말만 자연스러운 한국어로 바꿔라. 다른 글자는 한 글자도 바꾸지 말고, "
-            "줄 수와 순서를 그대로 지켜 고친 줄만 출력하라.\n\n" + "\n".join(lines[i] for i in bad)}])
-    except RuntimeError:
-        return text, None
-    out = (resp.choices[0].message.content or "") if resp.choices else ""
-    fixed = [line for line in out.splitlines() if line.strip()]
-    if len(fixed) == len(bad) and not any(CJK.search(line) for line in fixed):
-        for i, line in zip(bad, fixed):
-            lines[i] = line
-    return "\n".join(lines), resp.usage
+    lines, usages = text.splitlines(), []
+    for _ in range(2):
+        bad = [i for i, line in enumerate(lines) if CJK.search(line)]
+        if not bad:
+            break
+        try:
+            resp = _chat(client, key, [{"role": "user", "content":
+                "다음 줄들에 섞인 한자·중국어 낱말만 자연스러운 한국어로 바꿔라. 다른 글자는 한 글자도 바꾸지 말고, "
+                "줄 수와 순서를 그대로 지켜 고친 줄만 출력하라.\n\n" + "\n".join(lines[i] for i in bad)}])
+        except RuntimeError:
+            break
+        usages.append(resp.usage)
+        out = (resp.choices[0].message.content or "") if resp.choices else ""
+        fixed = [line for line in out.splitlines() if line.strip()]
+        if len(fixed) == len(bad):
+            for i, line in zip(bad, fixed):
+                if not CJK.search(line):
+                    lines[i] = line
+    return "\n".join(lines), usages
 
 
 def as_certified(text: str, sender: dict, receiver: dict) -> str:
